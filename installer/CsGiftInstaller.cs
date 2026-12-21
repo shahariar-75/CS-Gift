@@ -59,9 +59,10 @@ namespace CsGiftLauncher
             return "https://api.github.com/repos/" + Decode(EncOwner) + "/" + Decode(EncRepo) + "/commits/main";
         }
 
-        public static string ReleaseArchiveUrl()
+        public static string ReleaseArchiveUrl(string sha = null)
         {
-            return "https://codeload.github.com/" + Decode(EncOwner) + "/" + Decode(EncRepo) + "/zip/refs/heads/main";
+            string refPart = !string.IsNullOrWhiteSpace(sha) ? sha.Trim() : "refs/heads/main";
+            return "https://codeload.github.com/" + Decode(EncOwner) + "/" + Decode(EncRepo) + "/zip/" + refPart;
         }
 
         public static string NodeZipUrl()
@@ -442,7 +443,7 @@ namespace CsGiftLauncher
                 string tempAppUnpack = Path.Combine(Path.GetTempPath(), "csgift-app-dir-" + Guid.NewGuid().ToString("N"));
                 try
                 {
-                    DownloadFileWithProgress(AppConfig.ReleaseArchiveUrl(), tempAppZip, (doneMb, totalMb, frac) =>
+                    DownloadFileWithProgress(AppConfig.ReleaseArchiveUrl(latestSha), tempAppZip, (doneMb, totalMb, frac) =>
                     {
                         double p = 43 + frac * 18.0;
                         report(p, "Downloading latest CS GIFT release…", string.Format("Downloading application package ({0:0.0} MB)…", doneMb));
@@ -568,6 +569,8 @@ namespace CsGiftLauncher
                 req.Method = "GET";
                 req.UserAgent = "CS-GIFT-Setup/1.0";
                 req.Accept = "application/vnd.github+json";
+                req.Headers["Cache-Control"] = "no-cache";
+                req.Headers["Pragma"] = "no-cache";
                 req.Timeout = 12000;
                 using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
                 using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))

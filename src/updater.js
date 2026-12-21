@@ -106,6 +106,8 @@ async function fetchUpstreamJson(endpointPath, timeoutMs = 12000) {
     const res = await fetch(`https://api.github.com/repos/${_O}/${_R}${endpointPath}`, {
       headers: {
         accept: 'application/vnd.github+json',
+        'cache-control': 'no-cache',
+        pragma: 'no-cache',
         'user-agent': 'CS-GIFT-Desktop/1.0',
       },
       signal: ctrl.signal,
@@ -287,7 +289,7 @@ export async function applyUpdate() {
     const dlTimer = setTimeout(() => ctrl.abort(), 90000);
     let zipBuf;
     try {
-      const dlRes = await fetch(`https://codeload.github.com/${_O}/${_R}/zip/refs/heads/${_B}`, {
+      const dlRes = await fetch(`https://codeload.github.com/${_O}/${_R}/zip/${latestSha}`, {
         headers: { 'user-agent': 'CS-GIFT-Desktop/1.0' },
         signal: ctrl.signal,
       });
