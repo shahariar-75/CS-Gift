@@ -18,7 +18,7 @@ export function stamp() {
 export const ensureDir = (d) => fs.mkdirSync(d, { recursive: true });
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const rand = (min, max) => Math.floor(min + Math.random() * (max - min + 1));
-export const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'));
+export const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
 
 export function writeJson(f, v) {
   const payload = JSON.stringify(v, null, 2);

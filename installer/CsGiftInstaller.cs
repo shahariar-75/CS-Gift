@@ -493,7 +493,7 @@ namespace CsGiftLauncher
                         "  \"version\": \"" + pkgVersion + "\",\n" +
                         "  \"updatedAt\": \"" + DateTime.UtcNow.ToString("o") + "\"\n" +
                         "}\n";
-                    File.WriteAllText(Path.Combine(appDir, ".csgift-release.json"), releaseJson, Encoding.UTF8);
+                    File.WriteAllText(Path.Combine(appDir, ".csgift-release.json"), releaseJson, new UTF8Encoding(false));
                 }
                 finally
                 {
@@ -510,7 +510,7 @@ namespace CsGiftLauncher
                 {
                     // Start completely blank — no keys bundled
                     string blankEnv = "ANTHROPIC_BASE_URL=https://api.fableaiapi.com\nANTHROPIC_AUTH_TOKEN=\nLOKI_PROXY_USER=\nLOKI_PROXY_PASSWORD=\n";
-                    File.WriteAllText(userEnvPath, blankEnv, Encoding.UTF8);
+                    File.WriteAllText(userEnvPath, blankEnv, new UTF8Encoding(false));
                 }
 
                 // STEP 4: Copy Launcher & Create Desktop + Start Menu Shortcuts

@@ -24,7 +24,7 @@ export function loadDotEnv({ force = false } = {}) {
   envLoaded = true;
   const file = resolveDataPath('.env');
   if (!fs.existsSync(file)) return;
-  for (const rawLine of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+  for (const rawLine of fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
