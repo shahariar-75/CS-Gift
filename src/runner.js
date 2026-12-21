@@ -920,7 +920,8 @@ export async function run({
       /\/Rloc\/(VerifyInfo|VerifyingEligibility)/i.test(page.url() || '') &&
       String(data.password || '').trim()
     ) {
-      const checkEmail = parseEmailWithPassword(String(data.email || '')).email;
+      const checkMailbox = mailboxCredentials(data);
+      const checkEmail = checkMailbox.email;
       if (checkEmail) {
         const checkMsg = 'VerifyInfo screen did not transition automatically. Checking Credit Strong account login status…';
         console.log(checkMsg);
@@ -931,6 +932,7 @@ export async function run({
           {
             email: checkEmail,
             password: data.password,
+            mailboxPassword: checkMailbox.password,
             shouldStop,
             log: onLog,
             timeoutMs: 25000,
@@ -1109,6 +1111,7 @@ export async function run({
           await openAuthenticatedCreditStrongPage(targetPage, destUrl, {
             email: mailbox.email,
             password: data.password,
+            mailboxPassword: mailbox.password,
             shouldStop,
             log: onLog,
             timeoutMs: 28000,
@@ -1130,6 +1133,7 @@ export async function run({
             await openAuthenticatedCreditStrongPage(targetPage, 'https://apply.creditstrong.com/Consumer/home', {
               email: mailbox.email,
               password: data.password,
+              mailboxPassword: mailbox.password,
               shouldStop,
               log: onLog,
               timeoutMs: 26000,
@@ -1210,6 +1214,7 @@ export async function run({
           {
             email: mailbox.email,
             password: data.password,
+            mailboxPassword: mailbox.password,
             shouldStop,
             log: onLog,
             timeoutMs: 30000,
@@ -1267,7 +1272,7 @@ export async function run({
         }
       }
 
-      if (!mailVerified && !verifyAlreadyAttempted && isMailComAddress(mailbox.email) && mailbox.password) {
+      if (!mailVerified && !verifyAlreadyAttempted && !resumeVerify && isMailComAddress(mailbox.email) && mailbox.password) {
         console.log('Account approved. Opening mail.com in this browser to click Verify Email.');
         onLog?.('Account approved. Opening mail.com in this browser to click Verify Email.');
         const onGateBefore = await isCreditStrongEmailGateOnPage(applicationPage);
@@ -1305,6 +1310,7 @@ export async function run({
             await ensureCreditStrongSignedIn(page, {
               email: mailbox.email,
               password: data.password,
+              mailboxPassword: mailbox.password,
               onLog,
               shouldStop,
             });
@@ -1361,6 +1367,7 @@ export async function run({
           lastName: data.lastName,
           email: mailbox.email,
           password: data.password,
+          mailboxPassword: mailbox.password,
           addressLine1: data.addressLine1,
           city: data.city,
           state: data.state,

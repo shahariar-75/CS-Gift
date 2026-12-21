@@ -1610,6 +1610,38 @@ export function rowToData(id, rowIndex = 0) {
   return out;
 }
 
+/**
+ * Looks up the mailbox password (from `user@domain.com:mailboxPassword`) across all Accounts sheets
+ * when a login helper only received the bare email address.
+ */
+export function findMailboxPasswordForEmail(rawEmail) {
+  const parsed = parseEmailWithPassword(String(rawEmail || '').trim());
+  if (parsed.password) return parsed.password;
+  const targetEmail = parsed.email.trim().toLowerCase();
+  if (!targetEmail || !fs.existsSync(DIR)) return '';
+
+  for (const f of fs.readdirSync(DIR)) {
+    if (!f.endsWith('.json')) continue;
+    try {
+      const s = readJson(path.join(DIR, f));
+      if (inferSheetCategory(s, s?.id) !== 'accounts') continue;
+      const emailCol = Array.isArray(s.columns) ? s.columns.indexOf('email') : -1;
+      if (emailCol < 0) continue;
+      for (const r of s.rows || []) {
+        const cell = String(r?.[emailCol] || '').trim();
+        if (!cell || !cell.includes(':')) continue;
+        const p = parseEmailWithPassword(cell);
+        if (p.email.trim().toLowerCase() === targetEmail && p.password) {
+          return p.password;
+        }
+      }
+    } catch {
+      /* ignore unreadable file */
+    }
+  }
+  return '';
+}
+
 /** Make sure the signup sheet and the successful-accounts sheet both exist. */
 export function ensureSheets() {
   ensureDir(DIR);

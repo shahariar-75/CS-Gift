@@ -6,12 +6,13 @@
 
 import { hoverLocator, typeLikeHuman } from './human.js';
 import { tryClaudePageRescue } from './ai-helper.js';
-import { parseEmailWithPassword } from './firstmail.js';
+import { parseEmailWithPassword, pollForVerification } from './firstmail.js';
 import {
   claimNextOpenCard,
   extractReferralUrl,
   findCardNumberForAccount,
   findCardRowIndexByNumber,
+  findMailboxPasswordForEmail,
   hasBookedOpenCardsOutside,
   isCardLast4KnownDeclined,
   listCoolingCards,
@@ -418,7 +419,7 @@ async function throwIfTroubleVerifyingRejection(page, cachedText = null) {
 
 async function continueFromHomeToApplication(
   page,
-  { email = '', password = '', shouldStop = null, log = null, onVerifyEmailGate = null } = {}
+  { email = '', password = '', mailboxPassword = '', shouldStop = null, log = null, onVerifyEmailGate = null } = {}
 ) {
   if (!/\/Consumer\/home/i.test(page.url() || '')) return true;
   await waitForBlockUiClear(page, 10000, shouldStop);
@@ -445,7 +446,7 @@ async function continueFromHomeToApplication(
     while (Date.now() < firstWait && /\/Consumer\/home/i.test(page.url() || '')) {
       if (shouldStop) checkStop(shouldStop);
       if (email && password && (await isCreditStrongLoginOrExpired(page))) {
-        await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
+        await ensureCreditStrongSignedIn(page, { email, password, mailboxPassword, shouldStop, log });
       }
       await sleep(350);
     }
@@ -497,7 +498,13 @@ async function selectRevolvPlan(page, shouldStop, log = null, auth = null) {
     checkStop(shouldStop);
     if (auth?.password && loginChecks < 2 && (await isCreditStrongLoginOrExpired(page))) {
       loginChecks++;
-      await ensureCreditStrongSignedIn(page, { email: auth.email, password: auth.password, shouldStop, log });
+      await ensureCreditStrongSignedIn(page, {
+        email: auth.email,
+        password: auth.password,
+        mailboxPassword: auth.mailboxPassword,
+        shouldStop,
+        log,
+      });
     }
     await waitForBlockUiClear(page, 8000, shouldStop);
     await throwIfTroubleVerifyingRejection(page);
@@ -535,7 +542,13 @@ async function selectRevolvPlan(page, shouldStop, log = null, auth = null) {
       checkStop(shouldStop);
       if (auth?.password && loginChecks < 3 && (await isCreditStrongLoginOrExpired(page))) {
         loginChecks++;
-        await ensureCreditStrongSignedIn(page, { email: auth.email, password: auth.password, shouldStop, log });
+        await ensureCreditStrongSignedIn(page, {
+          email: auth.email,
+          password: auth.password,
+          mailboxPassword: auth.mailboxPassword,
+          shouldStop,
+          log,
+        });
       }
       await dismissWelcome(page, log);
       await throwIfTroubleVerifyingRejection(page);
@@ -844,7 +857,13 @@ async function selectAnnual99(page, shouldStop, log = null, auth = null) {
     checkStop(shouldStop);
     if (auth?.password && loginChecks < 2 && (await isCreditStrongLoginOrExpired(page))) {
       loginChecks++;
-      await ensureCreditStrongSignedIn(page, { email: auth.email, password: auth.password, shouldStop, log });
+      await ensureCreditStrongSignedIn(page, {
+        email: auth.email,
+        password: auth.password,
+        mailboxPassword: auth.mailboxPassword,
+        shouldStop,
+        log,
+      });
     }
     await waitForBlockUiClear(page, 8000, shouldStop);
     await throwIfTroubleVerifyingRejection(page);
@@ -932,7 +951,13 @@ async function selectAnnual99(page, shouldStop, log = null, auth = null) {
 async function openDebitTile(page, shouldStop, log = null, { preferExistingLinkedCard = false, auth = null } = {}) {
   checkStop(shouldStop);
   if (auth?.password && (await isCreditStrongLoginOrExpired(page))) {
-    await ensureCreditStrongSignedIn(page, { email: auth.email, password: auth.password, shouldStop, log });
+    await ensureCreditStrongSignedIn(page, {
+      email: auth.email,
+      password: auth.password,
+      mailboxPassword: auth.mailboxPassword,
+      shouldStop,
+      log,
+    });
   }
   await waitForBlockUiClear(page, 8000, shouldStop);
   await dismissWelcome(page, log);
@@ -4273,12 +4298,90 @@ async function payReplacementCard(
   });
 }
 
+/**
+ * Detects Credit Strong's unrecognized-device 2FA verification flow:
+ *  - `'method-select'`: "Please verify it is you" / "This device isn't recognized" with "E-mail me at - ..." + green Continue button
+ *  - `'code-input'`: Follow-up verification code entry screen after clicking Continue
+ *  - `''`: Not on a device-verification screen
+ */
+export async function detectCreditStrongDeviceVerifyState(page) {
+  if (!page) return '';
+  const url = page.url() || '';
+  if (!/creditstrong\.com/i.test(url)) return '';
+
+  return page
+    .evaluate(() => {
+      const isVis = (el) => {
+        if (!(el instanceof HTMLElement)) return false;
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 8 && r.height > 8;
+      };
+
+      /* Never confuse with the post-login link-only "Please verify your email address" modal */
+      const rawBody = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+      const normBody = rawBody.replace(/[\u2018\u2019\u02bc`]/g, "'");
+      if (/please\s+click\s+on\s+the\s+link\s+in\s+the\s+message|send\s+another\s+link/i.test(normBody)) {
+        return '';
+      }
+
+      /* Never trigger when the normal email+password login form password box is actively on screen */
+      if (isVis(document.querySelector('input#password, [data-testid="login.input.password"], input[type="password"]'))) {
+        return '';
+      }
+
+      const hasDeviceVerifyCopy =
+        /please\s+verify\s+it\s+is\s+you|this\s+device\s+isn'?t\s+recognized|verification\s+methods[\s\S]{0,180}e-?mail\s+me\s+at/i.test(
+          normBody
+        );
+      const hasCodePromptCopy =
+        /enter\s+(?:the\s+|your\s+)?(?:6[- ]digit\s+)?(?:verification|security|one[- ]?time|confirmation)?\s*code|sent\s+(?:a\s+|your\s+)?(?:verification|security|one[- ]?time)?\s*code|check\s+your\s+e-?mail\s+for\s+(?:a\s+|the\s+)?code|verification\s+code\s+(?:was\s+|has\s+been\s+)?sent/i.test(
+          normBody
+        );
+      const hasEmailRadioOption = /e-?mail\s+me\s+at\b/i.test(normBody);
+
+      /* 1. Check for OTP code-entry inputs first (since "Please verify it is you" heading can stay visible on step 2!) */
+      const singleCharBoxes = [...document.querySelectorAll('input[maxlength="1"], .p-inputotp-input')].filter(isVis);
+      if (singleCharBoxes.length >= 4) {
+        return 'code-input';
+      }
+
+      const explicitCodeInputs = [
+        ...document.querySelectorAll(
+          'input[autocomplete="one-time-code"], input[data-testid*="code" i], input[data-testid*="otp" i], input[formcontrolname*="code" i], input[formcontrolname*="otp" i], input[name*="code" i], input[name*="otp" i], input[id*="code" i], input[id*="otp" i], input[placeholder*="code" i]'
+        ),
+      ].filter((el) => isVis(el) && !/zip|postal|promo|referral/i.test(`${el.name || ''} ${el.id || ''} ${el.placeholder || ''}`));
+      if (explicitCodeInputs.length > 0 && (hasDeviceVerifyCopy || hasCodePromptCopy || /\/login|\/mfa|\/verify/i.test(location.pathname))) {
+        return 'code-input';
+      }
+
+      if ((hasDeviceVerifyCopy || hasCodePromptCopy) && !hasEmailRadioOption) {
+        const genericTextInputs = [
+          ...document.querySelectorAll('input[type="text"], input[type="tel"], input[type="number"], input:not([type])'),
+        ].filter((el) => isVis(el) && el.id !== 'username' && el.name !== 'username');
+        if (genericTextInputs.length > 0) {
+          return 'code-input';
+        }
+      }
+
+      /* 2. Method-selection step ("Please verify it is you" + "E-mail me at - p***@mail.com") */
+      if (hasDeviceVerifyCopy && hasEmailRadioOption) {
+        return 'method-select';
+      }
+
+      return '';
+    })
+    .catch(() => '');
+}
+
 export async function isCreditStrongLoginOrExpired(page) {
   const url = page.url() || '';
   if (/\/login(\/|$|\?|#)/i.test(url)) return true;
   if (await page.getByTestId('login-expired.button.login').first().isVisible().catch(() => false)) return true;
   if (await page.getByTestId('login.input.password').first().isVisible().catch(() => false)) return true;
   if (await page.getByTestId('login.input.email').first().isVisible().catch(() => false)) return true;
+  if (await detectCreditStrongDeviceVerifyState(page)) return true;
   const domHasLogin = await page
     .evaluate(() => {
       const isVis = (el) => {
@@ -4329,10 +4432,290 @@ async function findLoginSubmitButton(page) {
 }
 
 /**
+ * Completes Credit Strong's "Please verify it is you" unrecognized-device email OTP verification:
+ * 1. Keeps "E-mail me at - ..." selected and clicks the green Continue button below.
+ * 2. Opens mail.com (or polls FirstMail) to read the sent verification code.
+ * 3. Enters the code on the next Credit Strong screen and clicks Continue / Verify to complete login.
+ */
+async function completeCreditStrongDeviceVerification(
+  page,
+  { email = '', mailboxPassword = '', shouldStop = null, say = console.log } = {}
+) {
+  checkStop(shouldStop);
+  let state = await detectCreditStrongDeviceVerifyState(page);
+  if (!state) return false;
+
+  const parsed = parseEmailWithPassword(String(email || '').trim());
+  const cleanEmail = parsed.email.trim();
+  const resolvedMailPassword =
+    String(mailboxPassword || '').trim() || parsed.password || findMailboxPasswordForEmail(cleanEmail);
+
+  if (!cleanEmail || !resolvedMailPassword) {
+    say('Credit Strong asked for an email verification code ("Please verify it is you"), but mailbox credentials are missing.');
+    return false;
+  }
+
+  /* Step A: On "Please verify it is you" method-selection screen, ensure E-mail is selected and click green Continue */
+  if (state === 'method-select') {
+    say('Credit Strong asked "Please verify it is you" (device check). Keeping E-mail selected and clicking Continue…');
+
+    /* Ensure the E-mail radio option is selected (only click it if it isn't already checked) */
+    await page
+      .evaluate(() => {
+        const isVis = (el) => {
+          if (!(el instanceof HTMLElement)) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 8 && r.height > 8;
+        };
+
+        const candidates = [...document.querySelectorAll('label, [role="radio"], div, li')].filter((el) => {
+          if (!isVis(el)) return false;
+          const t = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+          return /^e-?mail\s+me\s+at\b/i.test(t) && !/message\s+me\s+at/i.test(t);
+        });
+        const card = candidates[0];
+        if (!card) return;
+        const radio =
+          card.querySelector('input[type="radio"]') ||
+          (card.getAttribute('for') ? document.getElementById(card.getAttribute('for')) : null);
+        const alreadyChecked =
+          (radio instanceof HTMLInputElement && radio.checked) ||
+          card.getAttribute('aria-checked') === 'true' ||
+          /\b(selected|active|checked)\b/i.test(card.className || '');
+        if (!alreadyChecked) {
+          if (radio instanceof HTMLElement) radio.click();
+          else card.click();
+        }
+      })
+      .catch(() => {});
+
+    await sleep(300);
+
+    const findMethodContinueBtn = async () =>
+      (await findClickableControl(page, {
+        testIds: [
+          'mfa.button.continue',
+          'device-verification.button.continue',
+          'verify-identity.button.continue',
+          'login.button.continue',
+          'login.button.next',
+        ],
+        textRe: /^(continue|send\s+code|next|send|submit)$/i,
+        excludeTextRe: /^(back|cancel|close|e-?mail\s+me|message\s+me|don['’]t\s+have|sign\s*up)$/i,
+      })) ||
+      (await firstInFrames(page, (root) =>
+        root.getByRole('button', { name: /^(continue|send\s+code|next)$/i }).first()
+      ));
+
+    const continueBtn = await findMethodContinueBtn();
+    if (!continueBtn) {
+      await scrollPageContainers(page, 220);
+      await sleep(250);
+    }
+    const btnToClick = continueBtn || (await findMethodContinueBtn());
+    if (!btnToClick) {
+      say('Could not find the green Continue button on "Please verify it is you".');
+      return false;
+    }
+
+    await clickActionControl(page, btnToClick, { shouldStop, alsoDomClick: true });
+
+    const waitCodeScreen = Date.now() + 16000;
+    let retriedContinue = false;
+    while (Date.now() < waitCodeScreen) {
+      checkStop(shouldStop);
+      await waitForBlockUiClear(page, 6000, shouldStop);
+      state = await detectCreditStrongDeviceVerifyState(page);
+      if (state === 'code-input') break;
+      if (!(await isCreditStrongLoginOrExpired(page))) return true;
+      if (!retriedContinue && Date.now() + 11500 < waitCodeScreen && state === 'method-select') {
+        retriedContinue = true;
+        const retryBtn = await findMethodContinueBtn();
+        if (retryBtn) await safeDomClick(retryBtn);
+      }
+      await sleep(400);
+    }
+  }
+
+  if (state !== 'code-input') {
+    state = await detectCreditStrongDeviceVerifyState(page);
+    if (state !== 'code-input') {
+      return !(await isCreditStrongLoginOrExpired(page));
+    }
+  }
+
+  /* Step B: Fetch OTP code from mail.com (or FirstMail) and enter it on the Credit Strong code screen */
+  const { fetchCreditStrongOtpFromMailCom, isMailComAddress } = await import('./mailcom.js');
+  const excludeCodes = new Set();
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    checkStop(shouldStop);
+    let code = '';
+    if (isMailComAddress(cleanEmail)) {
+      code = await fetchCreditStrongOtpFromMailCom(page.context(), {
+        email: cleanEmail,
+        password: resolvedMailPassword,
+        creditPage: page,
+        excludeCodes,
+        onLog: say,
+        shouldStop,
+      });
+    } else {
+      say(`Polling mailbox for Credit Strong verification code (${cleanEmail})…`);
+      const fm = await pollForVerification(
+        { email: cleanEmail, password: resolvedMailPassword },
+        { senderIncludes: 'creditstrong', timeoutMs: 75_000, pollMs: 3500 }
+      ).catch(() => null);
+      code = String(fm?.code || '').trim();
+    }
+
+    if (!code) {
+      say('Did not receive the Credit Strong email verification code in time.');
+      return false;
+    }
+    excludeCodes.add(code);
+
+    await page.bringToFront().catch(() => {});
+    say(`Entering ${code.length}-digit verification code on Credit Strong…`);
+
+    /* Support both multi-box OTP inputs (maxlength="1" / p-inputotp) and single code input field */
+    const multiBoxes = page.locator('input[maxlength="1"]:visible, .p-inputotp-input:visible');
+    const boxCount = await multiBoxes.count().catch(() => 0);
+
+    if (boxCount >= 4) {
+      for (let i = 0; i < Math.min(boxCount, code.length); i++) {
+        const box = multiBoxes.nth(i);
+        await box.fill('').catch(() => {});
+        await box.fill(code[i]).catch(async () => {
+          await box.click({ timeout: 2000 }).catch(() => {});
+          await page.keyboard.type(code[i], { delay: 50 });
+        });
+        await box
+          .evaluate((el) => {
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          })
+          .catch(() => {});
+      }
+    } else {
+      const singleInput =
+        (await firstInFrames(page, (root) =>
+          root
+            .locator(
+              'input[autocomplete="one-time-code"], input[data-testid*="code" i], input[data-testid*="otp" i], input[formcontrolname*="code" i], input[formcontrolname*="otp" i], input[name*="code" i], input[name*="otp" i], input[id*="code" i], input[id*="otp" i], input[placeholder*="code" i]'
+            )
+            .first()
+        )) ||
+        (await firstInFrames(page, (root) =>
+          root.locator('input[type="text"], input[type="tel"], input[type="number"], input:not([type])').first()
+        ));
+
+      if (!singleInput) {
+        say('Could not locate the verification code input box on Credit Strong.');
+        return false;
+      }
+      await fillField(page, singleInput, code, { clearFirst: true });
+      const curVal = (await singleInput.inputValue().catch(() => '')).replace(/\D/g, '');
+      if (curVal !== code) {
+        await clearFieldCompletely(singleInput);
+        await singleInput.fill(code).catch(() => {});
+      }
+      await singleInput
+        .evaluate((el) => {
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        })
+        .catch(() => {});
+    }
+
+    /* Optionally check "Remember this device" / "Trust this device" if present */
+    await page
+      .evaluate(() => {
+        for (const lbl of document.querySelectorAll('label')) {
+          const t = (lbl.innerText || lbl.textContent || '').trim();
+          if (/remember\s+this\s+device|trust\s+this\s+device|don['’]t\s+ask\s+again/i.test(t)) {
+            const cb =
+              lbl.querySelector('input[type="checkbox"]') ||
+              (lbl.getAttribute('for') ? document.getElementById(lbl.getAttribute('for')) : null);
+            if (cb instanceof HTMLInputElement && !cb.checked) cb.click();
+          }
+        }
+      })
+      .catch(() => {});
+
+    await sleep(350);
+
+    /* Click Verify / Continue / Submit if typing the final digit didn't already auto-submit */
+    if (await detectCreditStrongDeviceVerifyState(page)) {
+      const verifyBtn =
+        (await findClickableControl(page, {
+          testIds: [
+            'mfa.button.verify',
+            'mfa.button.submit',
+            'mfa.button.continue',
+            'verify-code.button.submit',
+            'verify-code.button.continue',
+            'login.button.next',
+            'login.button.submit',
+          ],
+          textRe: /^(verify|continue|submit|confirm|next|verify\s+code|sign\s*in|log\s*in)$/i,
+          excludeTextRe: /^(resend|send\s+again|back|cancel|try\s+another|change|don['’]t\s+have)$/i,
+        })) ||
+        (await firstInFrames(page, (root) =>
+          root.getByRole('button', { name: /^(verify|continue|submit|confirm|next)$/i }).first()
+        ));
+
+      if (verifyBtn) {
+        await clickActionControl(page, verifyBtn, { shouldStop, alsoDomClick: true });
+      }
+    }
+
+    /* Wait for Credit Strong to complete MFA login */
+    const waitSignedIn = Date.now() + 24000;
+    let codeRejected = false;
+    while (Date.now() < waitSignedIn) {
+      checkStop(shouldStop);
+      await waitForBlockUiClear(page, 6000, shouldStop);
+      if (!(await isCreditStrongLoginOrExpired(page))) {
+        await sleep(1100);
+        say(`Device verification code accepted — signed in to Credit Strong (${page.url()}).`);
+        return true;
+      }
+      const errTxt = await pageText(page);
+      if (/invalid\s+(?:verification\s+)?code|incorrect\s+code|expired\s+code|code\s+is\s+(?:invalid|incorrect|expired)/i.test(errTxt)) {
+        codeRejected = true;
+        break;
+      }
+      await sleep(450);
+    }
+
+    if (codeRejected && attempt < 2) {
+      say('That verification code was rejected or expired. Requesting a fresh code and checking mail.com again…');
+      const resendBtn = await findClickableControl(page, {
+        textRe: /^(resend|resend\s+code|send\s+new\s+code|send\s+again)$/i,
+      });
+      if (resendBtn) {
+        await clickActionControl(page, resendBtn, { shouldStop, alsoDomClick: true });
+        await sleep(3500);
+      }
+      continue;
+    }
+    break;
+  }
+
+  return !(await isCreditStrongLoginOrExpired(page));
+}
+
+/**
  * Handles both Credit Strong's "Your login time expired" (/login/expired -> click Login)
  * and the main sign-in screen (/login -> Email Address #username + Password #password -> Next #next).
  */
-export async function ensureCreditStrongSignedIn(page, { email, password, shouldStop, log, onLog } = {}) {
+export async function ensureCreditStrongSignedIn(
+  page,
+  { email, password, mailboxPassword = '', shouldStop, log, onLog } = {}
+) {
   const say = (line) => {
     if (typeof log === 'function') log(line);
     else {
@@ -4343,6 +4726,16 @@ export async function ensureCreditStrongSignedIn(page, { email, password, should
 
   checkStop(shouldStop);
   if (!(await isCreditStrongLoginOrExpired(page))) return false;
+
+  /* If Credit Strong is already on "Please verify it is you" (method-select or code-input), handle it immediately */
+  if (await detectCreditStrongDeviceVerifyState(page)) {
+    return await completeCreditStrongDeviceVerification(page, {
+      email,
+      mailboxPassword,
+      shouldStop,
+      say,
+    });
+  }
 
   const cleanEmail = parseEmailWithPassword(String(email || '').trim()).email.trim();
   const cleanPassword = String(password || '').trim();
@@ -4418,6 +4811,14 @@ export async function ensureCreditStrongSignedIn(page, { email, password, should
   while (Date.now() < waitInputs) {
     checkStop(shouldStop);
     await waitForBlockUiClear(page, 6000, shouldStop);
+    if (await detectCreditStrongDeviceVerifyState(page)) {
+      return await completeCreditStrongDeviceVerification(page, {
+        email,
+        mailboxPassword,
+        shouldStop,
+        say,
+      });
+    }
     if (!(await isCreditStrongLoginOrExpired(page))) return true;
     emailField = await findLoginEmailInput(page);
     pwField = await findLoginPasswordInput(page);
@@ -4486,9 +4887,25 @@ export async function ensureCreditStrongSignedIn(page, { email, password, should
   let retriedSubmit = false;
   while (Date.now() < waitLogin) {
     checkStop(shouldStop);
+    if (await detectCreditStrongDeviceVerifyState(page)) {
+      return await completeCreditStrongDeviceVerification(page, {
+        email,
+        mailboxPassword,
+        shouldStop,
+        say,
+      });
+    }
     if (!(await isCreditStrongLoginOrExpired(page))) {
       await waitForBlockUiClear(page, 10000, shouldStop);
       await sleep(1300);
+      if (await detectCreditStrongDeviceVerifyState(page)) {
+        return await completeCreditStrongDeviceVerification(page, {
+          email,
+          mailboxPassword,
+          shouldStop,
+          say,
+        });
+      }
       say(`Signed back in to Credit Strong (${page.url()}).`);
       return true;
     }
@@ -4517,10 +4934,10 @@ export async function ensureCreditStrongSignedIn(page, { email, password, should
 export async function openAuthenticatedCreditStrongPage(
   page,
   targetUrl = 'https://apply.creditstrong.com/Consumer/home',
-  { email, password, shouldStop = null, log = null, timeoutMs = 36000 } = {}
+  { email, password, mailboxPassword = '', shouldStop = null, log = null, timeoutMs = 36000 } = {}
 ) {
   const started = Date.now();
-  const deadline = started + timeoutMs;
+  let deadline = started + timeoutMs;
   let loginAttempts = 0;
   let forcedLoginRoute = false;
 
@@ -4583,8 +5000,16 @@ export async function openAuthenticatedCreditStrongPage(
 
     if (loginAttempts < 3 && (await isCreditStrongLoginOrExpired(page))) {
       loginAttempts++;
-      const signedIn = await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
+      const signedIn = await ensureCreditStrongSignedIn(page, {
+        email,
+        password,
+        mailboxPassword,
+        shouldStop,
+        log,
+      });
       if (signedIn) {
+        /* Extend deadline after login/2FA email code check so Angular has ample time to mount targetUrl */
+        deadline = Math.max(deadline, Date.now() + 20000);
         if (await detectTroubleVerifyingRejection(page)) return true;
         if (!page.url().toLowerCase().includes(wantPath.toLowerCase()) && !/\/Consumer\//i.test(page.url())) {
           await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
@@ -4618,7 +5043,7 @@ export async function openAuthenticatedCreditStrongPage(
   }
 
   if (loginAttempts < 3 && (await isCreditStrongLoginOrExpired(page))) {
-    await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
+    await ensureCreditStrongSignedIn(page, { email, password, mailboxPassword, shouldStop, log });
   }
   return await isAuthenticatedShellMounted();
 }
@@ -4660,7 +5085,7 @@ async function isVerifyEmailPopupOnPage(page) {
 
 async function settleApprovedEntryScreen(
   page,
-  { email, password, shouldStop, log, onConsumerHomeSeen = null, onVerifyEmailGate = null }
+  { email, password, mailboxPassword = '', shouldStop, log, onConsumerHomeSeen = null, onVerifyEmailGate = null }
 ) {
   await throwIfTroubleVerifyingRejection(page);
 
@@ -4672,6 +5097,7 @@ async function settleApprovedEntryScreen(
     await openAuthenticatedCreditStrongPage(page, startTarget, {
       email,
       password,
+      mailboxPassword,
       shouldStop,
       log,
       timeoutMs: 32000,
@@ -4685,7 +5111,7 @@ async function settleApprovedEntryScreen(
     checkStop(shouldStop);
     if (loginTries < 2 && (await isCreditStrongLoginOrExpired(page))) {
       loginTries++;
-      await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
+      await ensureCreditStrongSignedIn(page, { email, password, mailboxPassword, shouldStop, log });
     }
     await dismissWelcome(page, log);
     if (onVerifyEmailGate && verifyGateAttempts < 2 && (await isVerifyEmailPopupOnPage(page))) {
@@ -4730,7 +5156,7 @@ async function settleApprovedEntryScreen(
     for (let step = 0; step < homeBandTargets.length; step++) {
       checkStop(shouldStop);
       if (await isCreditStrongLoginOrExpired(page)) {
-        await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
+        await ensureCreditStrongSignedIn(page, { email, password, mailboxPassword, shouldStop, log });
       }
       await waitForBlockUiClear(page, 8000, shouldStop);
       await dismissWelcome(page, log);
@@ -4763,6 +5189,7 @@ async function settleApprovedEntryScreen(
         const advanced = await continueFromHomeToApplication(page, {
           email,
           password,
+          mailboxPassword,
           shouldStop,
           log,
           onVerifyEmailGate,
@@ -4796,6 +5223,7 @@ async function settleApprovedEntryScreen(
       await openAuthenticatedCreditStrongPage(page, pmUrl, {
         email,
         password,
+        mailboxPassword,
         shouldStop,
         log,
         timeoutMs: 26000,
@@ -4816,7 +5244,7 @@ async function settleApprovedEntryScreen(
       log?.('Plan is not active on homepage. Opening application plan selection to reach card fields.');
       await page.goto('https://apply.creditstrong.com/Rloc/SelectProduct', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
       await sleep(1500);
-      await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
+      await ensureCreditStrongSignedIn(page, { email, password, mailboxPassword, shouldStop, log });
       await waitForBlockUiClear(page, 8000, shouldStop);
       await throwIfTroubleVerifyingRejection(page);
       await dismissWelcome(page, log);
@@ -4838,6 +5266,7 @@ export async function completeApprovedCheckout(
     lastName,
     email,
     password,
+    mailboxPassword = '',
     addressLine1,
     city,
     state,
@@ -4938,6 +5367,7 @@ export async function completeApprovedCheckout(
           await openAuthenticatedCreditStrongPage(page, homeUrl, {
             email,
             password,
+            mailboxPassword,
             shouldStop,
             log,
             timeoutMs: 28000,
@@ -4982,6 +5412,7 @@ export async function completeApprovedCheckout(
     const entryState = await settleApprovedEntryScreen(page, {
       email,
       password,
+      mailboxPassword,
       shouldStop,
       log,
       onConsumerHomeSeen: () => harvestFicoIfAvailable(1800),
@@ -5025,7 +5456,7 @@ export async function completeApprovedCheckout(
       checkStop(shouldStop);
       if (readyLoginTries < 2 && (await isCreditStrongLoginOrExpired(page))) {
         readyLoginTries++;
-        await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
+        await ensureCreditStrongSignedIn(page, { email, password, mailboxPassword, shouldStop, log });
       }
       await dismissWelcome(page, log);
       if (onVerifyEmailGate && readyVerifyTries < 2 && (await isVerifyEmailPopupOnPage(page))) {
@@ -5093,7 +5524,7 @@ export async function completeApprovedCheckout(
       log('The activation fee was declined. Opening payment settings to try replacement cards.');
       return await runFailedPaymentRetries(0);
     }
-    const planAuth = { email, password, onVerifyEmailGate };
+    const planAuth = { email, password, mailboxPassword, onVerifyEmailGate };
     log('Selecting the Revolv plan, then the $99 annual plan, before any card.');
     await selectRevolvPlan(page, shouldStop, log, planAuth);
     await selectAnnual99(page, shouldStop, log, planAuth);

@@ -33,6 +33,29 @@ const VERIFY_LINK = /verify\s*(?:your\s*|my\s*)?email(?:\s*address)?|confirm\s*(
 const MAIL_SIGNUP_OR_WRONG_URL_RE =
   /(?:^https?:\/\/signup\.mail\.com\b)|\/(?:sign-?up|register|registration|create-?account|mail\/create-email-account|premium-?mail)\b/i;
 
+/**
+ * True when a mail.com tab wandered onto a marketing/content subpage (such as
+ * `mail.com/security/spam-filter`, `/features/...`, `/email/...`, `/cloud/...`, `/support/...`, `/blog/...`)
+ * rather than the root `https://www.mail.com/` login portal or a `navigator/3c` webmail inbox.
+ */
+function isMailMarketingSubpage(url) {
+  const s = String(url || '').trim();
+  if (!s) return false;
+  if (MAIL_SIGNUP_OR_WRONG_URL_RE.test(s)) return true;
+  if (isMailClientUrl(s)) return false;
+  try {
+    const u = new URL(s);
+    const host = u.hostname.toLowerCase();
+    if (!(host === 'mail.com' || host === 'www.mail.com')) return false;
+    const p = (u.pathname || '/').replace(/\/+$/, '') || '/';
+    if (p === '/' || p === '/int') return false;
+    if (/^\/(?:login|logout)\b/i.test(p)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const NETWORK_OR_GATEWAY_ERROR_RE =
   /this site can['’]t be reached|took too long to respond|unexpectedly closed the connection|refused to connect|connection was reset|no internet|problem loading page|unable to connect|err_connection_[a-z0-9_]+|err_timed_out|err_name_not_resolved|err_empty_response|err_network_[a-z0-9_]+|err_proxy_[a-z0-9_]+|err_tunnel_[a-z0-9_]+|err_ssl_[a-z0-9_]+|err_http2_[a-z0-9_]+|dns_probe_[a-z0-9_]+|502 bad gateway|503 service unavailable|504 gateway time-?out|service temporarily unavailable/i;
 
@@ -84,6 +107,258 @@ function getLastTrackedHttpUrl(page) {
   return trackedPageUrls.get(page) || '';
 }
 
+function safePageUrl(target) {
+  try {
+    return target?.url?.() || '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Matches ad network domains, ad-serving frame names, and ad path tokens without
+ * ever false-matching hexadecimal `sid=...` query strings (which frequently contain "ad").
+ */
+const AD_HOST_RE =
+  /(?:^|\.)(?:dl-mail\.com|otta\.mail\.com|ads?\.mail\.com|adserver\.mail\.com|uimserv\.net|adition\.com|yieldlab\.net|stroeer\.de|googlesyndication\.com|doubleclick\.net|googleadservices\.com|googletagservices\.com|criteo\.(?:com|net)|pubmatic\.com|rubiconproject\.com|openx\.net|adnxs\.com|taboola\.com|outbrain\.com|amazon-adsystem\.com|smartadserver\.com|moatads\.com|btloader\.com|2mdn\.net)$/i;
+
+const AD_TOKEN_RE =
+  /(?:^|[^a-z0-9])(?:ads?|adslot|ad-slot|adserver|adition|adframe|adcontainer|ad-container|adsby|google_ads|safeframe|doubleclick|googlesyndication|uimserv|yieldlab|criteo|pubmatic|rubicon|taboola|outbrain|banner|skyscraper|leaderboard|sponsor|fif|utif)(?:[^a-z0-9]|$)/i;
+
+/**
+ * Tracks non-core child frames (such as `about:blank` ad slots hanging mid-navigation)
+ * that timed out during `evalFrameFast`, skipping them briefly so subsequent polls take ~10ms.
+ */
+const hangingFrameSkipUntil = new WeakMap();
+
+function isCoreWebmailHost(hostname) {
+  return /^(?:3c-[a-z0-9-]*|navigator[a-z0-9-]*|webmail[a-z0-9-]*)\.mail\.com$/i.test(String(hostname || ''));
+}
+
+/**
+ * True when a child `Frame` is an advertisement or third-party tracker iframe that
+ * mail.com embeds above/beside the inbox list and on the homepage.
+ */
+export function isLikelyAdFrame(frame) {
+  if (!frame) return true;
+  try {
+    const page = frame.page?.();
+    if (page && frame === page.mainFrame()) return false;
+  } catch {
+    return true;
+  }
+
+  let fUrl = '';
+  let fName = '';
+  try {
+    fUrl = frame.url?.() || '';
+    fName = frame.name?.() || '';
+  } catch {
+    return true;
+  }
+
+  if (fName && AD_TOKEN_RE.test(fName) && !/^(?:mail|3c|webmail|thirdPartyFrame_mail|detail|mailbody)$/i.test(fName)) {
+    return true;
+  }
+
+  if (!fUrl || /^(?:about:|blob:|data:)/i.test(fUrl)) {
+    return false;
+  }
+
+  if (/^(?:chrome-error|edge-error):/i.test(fUrl)) {
+    /* Sub-frame network errors inside an already-open page are dead ad iframes unless explicitly named as the mail client */
+    return !/^(?:3c|mail|webmail|app|thirdPartyFrame_mail|detail|mailbody)/i.test(fName);
+  }
+
+  try {
+    const u = new URL(fUrl);
+    const host = u.hostname.toLowerCase();
+    const pathname = u.pathname || '/';
+
+    if (AD_HOST_RE.test(host)) return true;
+
+    /* Skip any non-mail.com third-party iframe inside mail.com tabs (ads, trackers, CMP pixels) */
+    if (!(host === 'mail.com' || host.endsWith('.mail.com') || host.endsWith('.ui-portal.de'))) {
+      return true;
+    }
+
+    /* Never classify core navigator / 3c mail client paths as ad frames (even if query `sid` has hex "ad") */
+    if (isCoreWebmailHost(host) && !AD_TOKEN_RE.test(pathname)) {
+      return false;
+    }
+
+    if (AD_TOKEN_RE.test(pathname)) return true;
+  } catch {
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * Returns all candidate frames on a mail.com page (main frame + non-ad child frames),
+ * temporarily skipping any `about:blank` child frame that recently hung mid-navigation.
+ */
+function getNonAdMailFrames(page, { includeSkipped = false } = {}) {
+  if (!page) return [];
+  let main = null;
+  let all = [];
+  try {
+    main = page.mainFrame();
+    all = page.frames();
+  } catch {
+    return [];
+  }
+  const now = Date.now();
+  const out = [];
+  if (main) out.push(main);
+
+  for (const f of all) {
+    if (!f || f === main) continue;
+    if (isLikelyAdFrame(f)) continue;
+    if (!includeSkipped) {
+      const skip = hangingFrameSkipUntil.get(f);
+      const curUrl = safePageUrl(f);
+      if (skip && skip.until > now && skip.url === curUrl) {
+        continue;
+      }
+    }
+    out.push(f);
+  }
+  return out;
+}
+
+/**
+ * Evaluates `pageFunction` inside `frame` with a hard wall-clock timeout so a hanging
+ * mid-navigation ad iframe (`about:blank` waiting on a dead proxy ad server) NEVER stalls the bot.
+ */
+async function evalFrameFast(frame, pageFunction, arg = undefined, timeoutMs = 1300) {
+  if (!frame) return null;
+  const targetFrame = typeof frame.mainFrame === 'function' ? frame.mainFrame() : frame;
+  const startUrl = safePageUrl(targetFrame);
+  let isMain = false;
+  try {
+    isMain = targetFrame === targetFrame.page?.()?.mainFrame?.();
+  } catch {
+    isMain = false;
+  }
+
+  let timer = null;
+  const sentinel = Symbol('FRAME_EVAL_TIMEOUT');
+  try {
+    const res = await Promise.race([
+      targetFrame.evaluate(pageFunction, arg).catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(sentinel), timeoutMs);
+      }),
+    ]);
+    if (res === sentinel) {
+      /* Cache non-core child frames (like `about:blank` ad slots stuck mid-navigation) for 8s so polling stays instant */
+      let recordSkip = !isMain;
+      if (recordSkip && startUrl) {
+        try {
+          if (isCoreWebmailHost(new URL(startUrl).hostname)) recordSkip = false;
+        } catch {
+          /* about:blank or relative */
+        }
+      }
+      if (recordSkip) {
+        hangingFrameSkipUntil.set(targetFrame, { url: startUrl, until: Date.now() + 8000 });
+      }
+      return null;
+    }
+    hangingFrameSkipUntil.delete(targetFrame);
+    return res;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Runs `worker(frame)` across `frames` concurrently and resolves immediately as soon
+ * as ANY frame returns a truthy result — without waiting for slower or hanging ad frames!
+ */
+async function raceFramesFirstTruthy(frames, worker) {
+  if (!Array.isArray(frames) || frames.length === 0) return null;
+  return new Promise((resolve) => {
+    let pending = frames.length;
+    let settled = false;
+    for (const frame of frames) {
+      Promise.resolve()
+        .then(() => worker(frame))
+        .then((val) => {
+          if (!settled && val) {
+            settled = true;
+            resolve(val);
+            return;
+          }
+          pending -= 1;
+          if (!settled && pending <= 0) {
+            settled = true;
+            resolve(null);
+          }
+        })
+        .catch(() => {
+          pending -= 1;
+          if (!settled && pending <= 0) {
+            settled = true;
+            resolve(null);
+          }
+        });
+    }
+  });
+}
+
+/**
+ * Converts frame-local `(relX, relY)` viewport coordinates into top-level `page` viewport
+ * coordinates by walking `frame.frameElement()` up to `page.mainFrame()`.
+ */
+async function framePointToPagePoint(page, targetFrame, relX, relY) {
+  if (!page || !targetFrame || !Number.isFinite(relX) || !Number.isFinite(relY)) return null;
+  let x = relX;
+  let y = relY;
+  let cur = targetFrame;
+  let guard = 0;
+
+  while (cur && cur !== page.mainFrame() && guard < 8) {
+    guard += 1;
+    let timer = null;
+    const frameOffset = await Promise.race([
+      (async () => {
+        const elHandle = await cur.frameElement();
+        if (!elHandle) return null;
+        try {
+          return await elHandle.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const cs = getComputedStyle(el);
+            return {
+              x: r.left + (el.clientLeft || 0) + (parseFloat(cs.paddingLeft) || 0),
+              y: r.top + (el.clientTop || 0) + (parseFloat(cs.paddingTop) || 0),
+              width: r.width,
+              height: r.height,
+            };
+          });
+        } finally {
+          await elHandle.dispose().catch(() => {});
+        }
+      })().catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), 1100);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+    if (!frameOffset || frameOffset.width <= 0 || frameOffset.height <= 0) return null;
+    x += frameOffset.x;
+    y += frameOffset.y;
+    cur = cur.parentFrame();
+  }
+
+  if (cur !== page.mainFrame()) return null;
+  const vp = page.viewportSize?.() || { width: 1400, height: 900 };
+  if (x < 2 || y < 2 || x > vp.width + 200 || y > vp.height + 200) return null;
+  return { x, y };
+}
+
 async function sleepWithStop(ms, shouldStop) {
   const end = Date.now() + Math.max(0, Number(ms) || 0);
   while (Date.now() < end) {
@@ -106,8 +381,9 @@ async function inspectFrameNetworkError(root) {
   if (/^(chrome-error|edge-error):/i.test(url)) {
     return { hasError: true, reason: "This site can't be reached" };
   }
-  const info = await root
-    .evaluate(() => {
+  const info = await evalFrameFast(
+    root,
+    () => {
       const hasChromeErrDom = Boolean(
         document.querySelector('#main-frame-error, #sub-frame-error, .neterror, #error-information-popup-container')
       );
@@ -121,8 +397,10 @@ async function inspectFrameNetworkError(root) {
         title: document.title || '',
         txt,
       };
-    })
-    .catch(() => null);
+    },
+    undefined,
+    1400
+  );
 
   if (!info) return { hasError: false, reason: '' };
   if (info.hasChromeErrDom) {
@@ -137,15 +415,13 @@ async function inspectFrameNetworkError(root) {
 }
 
 function isCoreMailClientFrame(frame) {
+  if (!frame || isLikelyAdFrame(frame)) return false;
   let fUrl = '';
   let fName = '';
   try {
     fUrl = frame.url?.() || '';
     fName = frame.name?.() || '';
   } catch {
-    return false;
-  }
-  if (/ad|banner|sky|promo|oas|gpt|google|safeframe|doubleclick|taboola|outbrain/i.test(`${fName} ${fUrl}`)) {
     return false;
   }
   if (/^https?:\/\/(?:3c-[a-z0-9-]*|webmail[a-z0-9-]*|navigator[a-z0-9-]*)\.mail\.com\b/i.test(fUrl)) {
@@ -186,11 +462,19 @@ export async function diagnoseMailPage(page, mode = 'home') {
     if (!/mail\.com/i.test(url)) {
       return { ok: false, kind: 'unreachable', reason: `not on mail.com (${url})` };
     }
-    if (MAIL_SIGNUP_OR_WRONG_URL_RE.test(url)) {
-      return { ok: false, kind: 'wrong-page', reason: 'landed on mail.com sign-up page instead of login' };
+    if (MAIL_SIGNUP_OR_WRONG_URL_RE.test(url) || isMailMarketingSubpage(url)) {
+      const hasInlineLoginInput = await page
+        .locator('#login-email, #login-form input[name="username"], [data-mod-name="loginform"] input[type="password"]')
+        .first()
+        .isVisible()
+        .catch(() => false);
+      if (!hasInlineLoginInput) {
+        return { ok: false, kind: 'wrong-page', reason: `landed on mail.com subpage (${url}) instead of login page` };
+      }
     }
-    const homeHealth = await page
-      .evaluate(() => {
+    const homeHealth = await evalFrameFast(
+      page,
+      () => {
         const ready = document.readyState === 'interactive' || document.readyState === 'complete';
         const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
         const styleCount = document.styleSheets ? document.styleSheets.length : 0;
@@ -219,7 +503,7 @@ export async function diagnoseMailPage(page, mode = 'home') {
           for (const el of document.querySelectorAll('a, button, [role="button"], input')) {
             if (!isVis(el)) continue;
             const t = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim();
-            if (/^(log\s*in|sign\s*in|email\s+address)$/i.test(t)) {
+            if (/^(log\s*in|sign\s*in|email\s+address|to\s+inbox|go\s+to\s+inbox)$/i.test(t)) {
               hasLoginControl = true;
               break;
             }
@@ -237,8 +521,10 @@ export async function diagnoseMailPage(page, mode = 'home') {
             /an error (has )?occurred|page could not be loaded|temporarily unavailable|bad gateway/i.test(bodyText) &&
             !hasLoginControl,
         };
-      })
-      .catch(() => null);
+      },
+      undefined,
+      1800
+    );
 
     if (!homeHealth || !homeHealth.ready) {
       return { ok: false, kind: 'broken', reason: 'document not ready' };
@@ -249,31 +535,22 @@ export async function diagnoseMailPage(page, mode = 'home') {
     if (homeHealth.stylesBroken) {
       return { ok: false, kind: 'broken', reason: 'mail.com stylesheets failed to load' };
     }
-    if (homeHealth.textLen < 25 || !homeHealth.hasLoginControl) {
+    if (!homeHealth.hasLoginControl) {
       return { ok: false, kind: 'broken', reason: 'mail.com homepage contents/login controls did not load properly' };
     }
     return { ok: true, kind: 'ok', reason: '' };
   }
 
   /* effectiveMode === 'inbox'
-     Check whether inbox UI is ALREADY visible first — if Inbox / message list / email pane is on screen,
-     NEVER report an error or reload because of third-party/ad sub-iframes! */
-  const roots = [page, ...page.frames().filter((f) => f !== page.mainFrame())];
-  let sawInboxUi = false;
-  let sawBrokenStyles = false;
-  let totalTextLen = 0;
+     Evaluate all non-ad frames IN PARALLEL with a short per-frame timeout and shadow-DOM piercing.
+     The instant ANY frame renders the inbox UI or email list, return ok=true immediately without
+     waiting on hanging ad iframes above/beside the email list! */
+  const candidateFrames = getNonAdMailFrames(page);
 
-  for (const root of roots) {
-    let rUrl = '';
-    try {
-      rUrl = root.url?.() || '';
-    } catch {
-      continue;
-    }
-    /* Allow mail.com frames plus about:blank / about:srcdoc reading-pane frames; skip third-party ad domains */
-    if (rUrl && !/^(?:about:|blob:)/i.test(rUrl) && !/mail\.com/i.test(rUrl)) continue;
-    const frameState = await root
-      .evaluate(() => {
+  const inspectInboxFrame = (frame) =>
+    evalFrameFast(
+      frame,
+      () => {
         const txt = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
         const styleCount = document.styleSheets ? document.styleSheets.length : 0;
         const linkStyles = document.querySelectorAll('link[rel="stylesheet"], style').length;
@@ -286,56 +563,88 @@ export async function diagnoseMailPage(page, mode = 'home') {
           const r = el.getBoundingClientRect();
           return r.width > 6 && r.height > 6;
         };
-        let hasMailUi = false;
-        if (
-          /please verify your email|verify email|noreply@creditstrong\.com|no email selected|0 emails|inbox is empty|folder is empty|compose email/i.test(
+
+        let hasMailUi =
+          /please verify your email|verify email|noreply@creditstrong\.com|no email selected|please click on an email|0 emails|inbox is empty|folder is empty|compose email|search options/i.test(
             txt
-          )
-        ) {
-          hasMailUi = true;
-        }
+          );
+
+        const landmarkSel =
+          'input[placeholder*="find" i], input[placeholder*="search" i], [data-webdriver*="mail" i], [data-webdriver*="folder" i], [data-webdriver*="inbox" i], [class*="mail-list" i], [class*="messagelist" i]';
         if (!hasMailUi) {
-          for (const el of document.querySelectorAll('a, button, [role="treeitem"], [role="row"], [role="listitem"], tr, li, nav')) {
-            if (!isVis(el)) continue;
-            const label = `${el.innerText || el.textContent || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`
-              .replace(/\s+/g, ' ')
-              .trim();
-            if (/\b(inbox|compose|unread|spam|junk|trash|sent|folders|verify your email)\b/i.test(label)) {
+          for (const lm of document.querySelectorAll(landmarkSel)) {
+            if (isVis(lm)) {
               hasMailUi = true;
               break;
             }
           }
         }
+
+        if (!hasMailUi) {
+          const checkRoot = (root) => {
+            const nodes = root.querySelectorAll
+              ? root.querySelectorAll(
+                  'a, button, [role="treeitem"], [role="row"], [role="listitem"], [role="option"], [role="button"], tr, li, nav, span'
+                )
+              : [];
+            for (const el of nodes) {
+              if (!isVis(el)) continue;
+              const label = `${el.innerText || el.textContent || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (
+                label.length <= 180 &&
+                /\b(inbox|compose|unread|favorites|spam|junk|trash|sent|drafts|folders|verify your email)\b/i.test(label)
+              ) {
+                return true;
+              }
+            }
+            const allEls = root.querySelectorAll ? root.querySelectorAll('*') : [];
+            for (const host of allEls) {
+              if (host.shadowRoot && checkRoot(host.shadowRoot)) return true;
+            }
+            return false;
+          };
+          hasMailUi = checkRoot(document);
+        }
+
         return {
           textLen: txt.length,
           stylesBroken,
           hasMailUi,
+          healthyUi: Boolean(hasMailUi && !stylesBroken),
           connectionLost: /connection lost|unable to load (mail|messages)/i.test(txt) && !hasMailUi,
         };
-      })
-      .catch(() => null);
+      },
+      undefined,
+      1250
+    );
 
-    if (!frameState) continue;
+  /* Fast path: resolves in ~10ms as soon as 3c-*.mail.com has inbox UI, even if an ad frame hangs forever */
+  const healthyHit = await raceFramesFirstTruthy(candidateFrames, async (frame) => {
+    const st = await inspectInboxFrame(frame);
+    return st && st.healthyUi ? st : null;
+  });
+  if (healthyHit) {
+    return { ok: true, kind: 'ok', reason: '' };
+  }
+
+  /* Slow path only when NO frame showed inbox UI yet: gather non-blocking states to diagnose why */
+  const states = (await Promise.all(candidateFrames.map((f) => inspectInboxFrame(f)))).filter(Boolean);
+  let sawBrokenStyles = false;
+  let totalTextLen = 0;
+  for (const frameState of states) {
     totalTextLen += frameState.textLen;
     if (frameState.stylesBroken) sawBrokenStyles = true;
-    if (frameState.hasMailUi && !frameState.stylesBroken) {
-      sawInboxUi = true;
-      break;
-    }
     if (frameState.connectionLost) {
       return { ok: false, kind: 'broken', reason: 'mail.com webmail connection lost' };
     }
   }
 
-  if (sawInboxUi) {
-    return { ok: true, kind: 'ok', reason: '' };
-  }
-
   /* Only if NO inbox UI rendered at all, check if a core mail.com client iframe hit a network error */
-  for (const frame of page.frames()) {
-    if (frame === page.mainFrame()) continue;
-    if (!isCoreMailClientFrame(frame)) continue;
-    const frameErr = await inspectFrameNetworkError(frame);
+  const coreFrames = page.frames().filter((f) => f !== page.mainFrame() && isCoreMailClientFrame(f));
+  const coreErrors = await Promise.all(coreFrames.map((f) => inspectFrameNetworkError(f)));
+  for (const frameErr of coreErrors) {
     if (frameErr.hasError) {
       return { ok: false, kind: 'unreachable', reason: `mail.com client frame error (${frameErr.reason})` };
     }
@@ -357,13 +666,23 @@ export async function diagnoseMailPage(page, mode = 'home') {
  */
 async function reloadPageAfterGap(
   page,
-  { fallbackUrl = 'https://www.mail.com/', gapMs = 3000, attempt = 1, maxAttempts = 4, reason = '', shouldStop, log } = {}
+  {
+    fallbackUrl = 'https://www.mail.com/',
+    preferFallbackUrl = false,
+    pageLabel = 'mail.com',
+    gapMs = 3000,
+    attempt = 1,
+    maxAttempts = 4,
+    reason = '',
+    shouldStop,
+    log,
+  } = {}
 ) {
   trackPageNavigations(page);
   const waitSec = (gapMs / 1000).toFixed(1);
   if (log) {
     log(
-      `mail.com page issue (${reason || "site can't be reached / incomplete load"}) — waiting ${waitSec}s and reloading (${attempt}/${maxAttempts})…`
+      `${pageLabel} page issue (${reason || "site can't be reached / incomplete load"}) — waiting ${waitSec}s and reloading (${attempt}/${maxAttempts})…`
     );
   }
   await sleepWithStop(gapMs, shouldStop);
@@ -375,14 +694,19 @@ async function reloadPageAfterGap(
     curUrl = '';
   }
   const trackedUrl = getLastTrackedHttpUrl(page);
-  const targetUrl = /^https?:\/\//i.test(curUrl)
-    ? curUrl
-    : /^https?:\/\//i.test(trackedUrl)
-      ? trackedUrl
-      : fallbackUrl;
+  const targetUrl =
+    preferFallbackUrl && /^https?:\/\//i.test(fallbackUrl)
+      ? fallbackUrl
+      : /^https?:\/\//i.test(curUrl)
+        ? curUrl
+        : /^https?:\/\//i.test(trackedUrl)
+          ? trackedUrl
+          : fallbackUrl;
 
   try {
-    if (/^https?:\/\//i.test(curUrl)) {
+    if (preferFallbackUrl && /^https?:\/\//i.test(fallbackUrl)) {
+      await page.goto(fallbackUrl, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    } else if (/^https?:\/\//i.test(curUrl)) {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
     } else {
       /* On chrome-error://chromewebdata/ or about:blank, try reload first if Chromium has a pending entry, else goto targetUrl */
@@ -409,9 +733,9 @@ async function reloadPageAfterGap(
     /* Navigation timed out or hit another transient network error — caller will re-diagnose and retry next gap */
   }
 
-  /* Give slow connections up to 7s for subresources (CSS/JS bundles & child iframes) to settle */
-  await page.waitForLoadState('load', { timeout: 7000 }).catch(() => {});
-  await sleepWithStop(rand(650, 1200), shouldStop);
+  /* Do not wait for window 'load' — hanging ad iframes on mail.com block 'load' indefinitely */
+  await page.waitForLoadState('domcontentloaded', { timeout: 3500 }).catch(() => {});
+  await sleepWithStop(rand(450, 900), shouldStop);
 }
 
 export function isMailComAddress(email) {
@@ -430,13 +754,32 @@ function checkStop(shouldStop) {
 }
 
 async function firstVisible(page, selectors) {
-  const roots = [page, ...page.frames().filter((frame) => frame !== page.mainFrame())];
-  for (const root of roots) {
-    for (const sel of selectors) {
-      const loc = root.locator(sel).first();
-      if (await loc.isVisible().catch(() => false)) return loc;
-    }
-  }
+  const frames = getNonAdMailFrames(page);
+  const hit = await raceFramesFirstTruthy(frames, async (frame) => {
+    const matchedSel = await evalFrameFast(
+      frame,
+      (sels) => {
+        const isVis = (el) => {
+          if (!(el instanceof HTMLElement)) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 6 && r.height > 6;
+        };
+        for (const sel of sels) {
+          const el = document.querySelector(sel);
+          if (el && isVis(el)) return sel;
+        }
+        return '';
+      },
+      selectors,
+      1000
+    );
+    return matchedSel ? { frame, sel: matchedSel } : null;
+  });
+  if (!hit) return null;
+  const loc = hit.frame.locator(hit.sel).first();
+  if (await loc.isVisible().catch(() => false)) return loc;
   return null;
 }
 
@@ -639,11 +982,90 @@ function clickWasInterrupted(err) {
   return /timeout|detached|not attached|intercepts pointer|another element|target closed|navigation/i.test(err?.message || '');
 }
 
+/**
+ * If a saved browser profile already has an active mail.com login cookie on `www.mail.com`,
+ * mail.com renders a "To Inbox" / "Inbox" shortcut instead of requiring email+password again.
+ */
+async function tryEnterExistingMailSession(page, shouldStop) {
+  const existingTab = await findInboxPage(page.context(), page);
+  if (existingTab) return existingTab;
+
+  const toInboxBtn = page
+    .locator(
+      'a[href*="navigator"][href*="mail.com"], a[data-webdriver*="inbox" i], button[data-webdriver*="inbox" i], a.button-inbox, button.button-inbox'
+    )
+    .or(page.getByRole('link', { name: /^\s*(?:to\s+inbox|go\s+to\s+inbox|open\s+inbox)\s*$/i }))
+    .or(page.getByRole('button', { name: /^\s*(?:to\s+inbox|go\s+to\s+inbox|open\s+inbox)\s*$/i }))
+    .first();
+
+  if (await toInboxBtn.isVisible().catch(() => false)) {
+    await toInboxBtn.click({ timeout: 4500 }).catch(() => {});
+    const waitUntil = Date.now() + 8000;
+    while (Date.now() < waitUntil) {
+      checkStop(shouldStop);
+      const found = await findInboxPage(page.context(), page);
+      if (found) return found;
+      await sleepWithStop(400, shouldStop);
+    }
+  }
+  return null;
+}
+
+/**
+ * Recovers immediately if mail.com wandered onto a marketing subpage (like `mail.com/security/spam-filter`):
+ * clicks the top-right "Log in" button first, and if that doesn't open the login form/page, navigates
+ * straight to `https://www.mail.com/`.
+ */
+async function recoverFromMailSubpageToLogin(page, shouldStop, log) {
+  let curUrl = '';
+  try {
+    curUrl = page.url() || '';
+  } catch {
+    curUrl = '';
+  }
+  if (!MAIL_SIGNUP_OR_WRONG_URL_RE.test(curUrl) && !isMailMarketingSubpage(curUrl)) {
+    return false;
+  }
+  log?.(`mail.com opened subpage (${curUrl.split('?')[0]}) — clicking top-right Log in to return to login page…`);
+  const topLogin = await headerLogin(page);
+  if (topLogin) {
+    await topLogin.click({ timeout: 4000 }).catch(async () => {
+      await topLogin.evaluate((el) => el.click()).catch(() => {});
+    });
+    const waitLogin = Date.now() + 3800;
+    while (Date.now() < waitLogin) {
+      checkStop(shouldStop);
+      if (await findInboxPage(page.context(), page)) return true;
+      if (await emailAddressField(page)) return true;
+      const nowUrl = page.url() || '';
+      if (!isMailMarketingSubpage(nowUrl) && !MAIL_SIGNUP_OR_WRONG_URL_RE.test(nowUrl) && nowUrl !== curUrl) {
+        break;
+      }
+      await sleepWithStop(350, shouldStop);
+    }
+  }
+  const afterUrl = page.url() || '';
+  if (
+    !(await emailAddressField(page)) &&
+    !(await findInboxPage(page.context(), page)) &&
+    (isMailMarketingSubpage(afterUrl) || MAIL_SIGNUP_OR_WRONG_URL_RE.test(afterUrl) || !/^https?:\/\/(www\.)?mail\.com\/?$/i.test(afterUrl))
+  ) {
+    await page.goto('https://www.mail.com/', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    await sleepWithStop(450, shouldStop);
+  }
+  return true;
+}
+
 async function openMailHome(page, shouldStop, log, { forceReload = false } = {}) {
   trackPageNavigations(page);
   const HOME_URL = 'https://www.mail.com/';
   const maxAttempts = 5;
   const reloadGapsMs = [2800, 4200, 5800, 7500];
+
+  /* If an inbox tab is already signed in anywhere in this browser profile, never force a homepage visit */
+  if (!forceReload && (await findInboxPage(page.context(), page))) {
+    return;
+  }
 
   let curUrl = '';
   try {
@@ -652,25 +1074,32 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
     curUrl = '';
   }
 
-  /* Initial navigation (or forced reload when a prior round saw a broken/logout-error/signup mail.com tab) */
+  if (!forceReload && (MAIL_SIGNUP_OR_WRONG_URL_RE.test(curUrl) || isMailMarketingSubpage(curUrl))) {
+    await recoverFromMailSubpageToLogin(page, shouldStop, log);
+    curUrl = page.url() || '';
+  }
+
+  /* Initial navigation (or forced reload when a prior round saw a broken/logout-error/subpage mail.com tab) */
   if (
     forceReload ||
     !/mail\.com/i.test(curUrl) ||
     MAIL_TEMP_LOGIN_ERROR_URL_RE.test(curUrl) ||
-    MAIL_SIGNUP_OR_WRONG_URL_RE.test(curUrl)
+    MAIL_SIGNUP_OR_WRONG_URL_RE.test(curUrl) ||
+    isMailMarketingSubpage(curUrl)
   ) {
     try {
       if (
         forceReload &&
         /^https?:\/\/[^/]*mail\.com/i.test(curUrl) &&
         !MAIL_TEMP_LOGIN_ERROR_URL_RE.test(curUrl) &&
-        !MAIL_SIGNUP_OR_WRONG_URL_RE.test(curUrl)
+        !MAIL_SIGNUP_OR_WRONG_URL_RE.test(curUrl) &&
+        !isMailMarketingSubpage(curUrl)
       ) {
         await page.reload({ waitUntil: 'domcontentloaded', timeout: 50000 });
       } else {
         await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 55000 });
       }
-      await page.waitForLoadState('load', { timeout: 8000 }).catch(() => {});
+      await sleepWithStop(350, shouldStop);
     } catch (err) {
       if (err.code === 'STOPPED' || shouldStop?.()) throw stoppedError();
       /* Slow proxy / ERR_TIMED_OUT / ERR_CONNECTION_RESET falls through to the multi-reload recovery loop below */
@@ -685,6 +1114,7 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
     let diag = { ok: false, kind: 'broken', reason: 'loading' };
     while (Date.now() < settleUntil) {
       checkStop(shouldStop);
+      if (await findInboxPage(page.context(), page)) return;
       diag = await diagnoseMailPage(page, 'home');
       if (diag.ok) {
         if (attempt > 1) {
@@ -693,7 +1123,9 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
         return;
       }
       if (diag.kind === 'wrong-page') {
-        await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+        await recoverFromMailSubpageToLogin(page, shouldStop, log);
+        if (await findInboxPage(page.context(), page)) return;
+        if (await emailAddressField(page)) return;
         continue;
       }
       /* Only break early if the main page itself rendered "This site can't be reached" / 502-504 */
@@ -726,13 +1158,23 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
 async function acquireMailLoginFields(page, shouldStop, log) {
   await pauseAfterLoad(page);
   await dismissCookies(page);
+
+  if (MAIL_SIGNUP_OR_WRONG_URL_RE.test(page.url() || '') || isMailMarketingSubpage(page.url() || '')) {
+    await recoverFromMailSubpageToLogin(page, shouldStop, log);
+  }
+
+  const reusedInbox = await tryEnterExistingMailSession(page, shouldStop);
+  if (reusedInbox) {
+    return { alreadyInbox: true, emailField: null, passField: null };
+  }
+
   await page
     .waitForSelector('#login-button, #login-email, #login-form, [data-mod-name="loginform"], .button-login', {
       timeout: 12000,
     })
     .catch(() => {});
 
-  if (await findInboxPage(page.context(), page)) {
+  if (await tryEnterExistingMailSession(page, shouldStop)) {
     return { alreadyInbox: true, emailField: null, passField: null };
   }
 
@@ -746,10 +1188,14 @@ async function acquireMailLoginFields(page, shouldStop, log) {
       });
       await sleepWithStop(rand(450, 900), shouldStop);
     }
-    const deadline = Date.now() + 8500;
+    const deadline = Date.now() + 7500;
     while (!emailField && Date.now() < deadline) {
       checkStop(shouldStop);
       if (await findInboxPage(page.context(), page)) return { alreadyInbox: true, emailField: null, passField: null };
+      /* If clicking header controls navigated to a marketing subpage like /security/spam-filter, recover right away */
+      if (isMailMarketingSubpage(page.url() || '') || MAIL_SIGNUP_OR_WRONG_URL_RE.test(page.url() || '')) {
+        await recoverFromMailSubpageToLogin(page, shouldStop, log);
+      }
       emailField = await emailAddressField(page);
       if (!emailField) await sleepWithStop(380, shouldStop);
     }
@@ -787,7 +1233,7 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
   trackPageNavigations(page);
   await openMailHome(page, shouldStop, log, { forceReload });
 
-  const alreadySignedIn = await findInboxPage(page.context(), page);
+  const alreadySignedIn = await tryEnterExistingMailSession(page, shouldStop);
   if (alreadySignedIn) {
     await ensureHealthyInboxPage(alreadySignedIn, shouldStop, log);
     await activateTabIfHidden(alreadySignedIn);
@@ -847,7 +1293,7 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
       } else {
         await page.goto('https://www.mail.com/', { waitUntil: 'domcontentloaded', timeout: 45000 });
       }
-      await page.waitForLoadState('load', { timeout: 7000 }).catch(() => {});
+      await sleepWithStop(400, shouldStop);
     } catch (navErr) {
       if (navErr.code === 'STOPPED' || shouldStop?.()) throw stoppedError();
     }
@@ -913,8 +1359,8 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
       throw new Error('mail.com rejected the mailbox password. The mail.com tab is left open.');
     }
 
-    /* Recover if an accidental link/redirect sent the tab to mail.com's Sign-up page, /logout?ls=te, or logged-out bounce */
-    const hitWrongSignupPage = MAIL_SIGNUP_OR_WRONG_URL_RE.test(landed);
+    /* Recover if an accidental link/redirect sent the tab to a mail.com subpage (e.g. /security/spam-filter), Sign-up page, /logout?ls=te, or logged-out bounce */
+    const hitWrongSignupPage = MAIL_SIGNUP_OR_WRONG_URL_RE.test(landed) || (!stillOnForm && isMailMarketingSubpage(landed));
     const hitTempLoginError =
       MAIL_TEMP_LOGIN_ERROR_URL_RE.test(landed) || MAIL_TEMP_LOGIN_ERROR_TEXT_RE.test(body);
     const silentHomepageBounce =
@@ -1029,8 +1475,8 @@ async function ensureHealthyInboxPage(inbox, shouldStop, log) {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     checkStop(shouldStop);
-    /* Give slow proxies up to 18s for navigator-*.mail.com + 3c-*.mail.com SPA to mount before reloading */
-    const settleUntil = Date.now() + 18000;
+    /* Give slow proxies up to 22s for navigator-*.mail.com + 3c-*.mail.com SPA to mount before ever reloading */
+    const settleUntil = Date.now() + 22000;
     let diag = { ok: false, kind: 'broken', reason: 'loading inbox' };
 
     while (Date.now() < settleUntil) {
@@ -1045,7 +1491,7 @@ async function ensureHealthyInboxPage(inbox, shouldStop, log) {
       if (diag.kind === 'unreachable') {
         break;
       }
-      await sleepWithStop(550, shouldStop);
+      await sleepWithStop(450, shouldStop);
     }
 
     if (diag.ok) return true;
@@ -1069,175 +1515,519 @@ async function ensureHealthyInboxPage(inbox, shouldStop, log) {
   return false;
 }
 
-async function findSubject(page) {
-  const roots = [page, ...page.frames().filter((frame) => frame !== page.mainFrame())];
-  const rowSelector =
-    'tr, li, [role="row"], [role="option"], [role="listitem"], [class*="mail-item" i], [class*="message-item" i], [class*="list-item" i], [data-mail-id], [data-message-id]';
-  for (const root of roots) {
-    const rows = root.locator(rowSelector).filter({ hasText: VERIFY_SUBJECT });
-    const count = Math.min(await rows.count().catch(() => 0), 8);
-    for (let i = 0; i < count; i++) {
-      const candidate = rows.nth(i);
-      if (!(await candidate.isVisible().catch(() => false))) continue;
-      const box = await candidate.boundingBox().catch(() => null);
-      /* Must be a single message row (not an entire message-list wrapper container) */
-      if (box && box.height >= 20 && box.height <= 165 && box.width >= 100) {
-        return candidate;
+/**
+ * Unwraps mail.com's `deref-mail.com/.../dereferrer/?redirectUrl=...` wrapper so we can
+ * both deduplicate expired links accurately and bypass broken deref-mail.com proxy hops.
+ */
+export function unwrapVerificationHref(href) {
+  const s = String(href || '').trim();
+  if (!s) return '';
+  try {
+    const u = new URL(s);
+    if (/creditstrong\.com$/i.test(u.hostname)) return u.href;
+    const isMailDeref =
+      /(?:^|\.)deref-(?:mail|gmx|web)\.[a-z.]+$/i.test(u.hostname) ||
+      (/mail\.com$/i.test(u.hostname) && /dereferrer|redirect/i.test(u.pathname));
+    const redir = u.searchParams.get('redirectUrl') || u.searchParams.get('url') || u.searchParams.get('target') || '';
+    if (redir) {
+      const inner = new URL(redir);
+      if (/^https?:$/i.test(inner.protocol) && (isMailDeref || /creditstrong\.com$/i.test(inner.hostname))) {
+        return inner.href;
       }
     }
-    const titled = root.locator('[title*="verify your email" i], [aria-label*="verify your email" i]').first();
-    if (await titled.isVisible().catch(() => false)) return titled;
-    const text = root.getByText(VERIFY_SUBJECT).first();
-    if (await text.isVisible().catch(() => false)) return text;
+  } catch {
+    /* ignore invalid URL */
   }
-  return null;
+  return '';
 }
 
-async function findVerifyLink(page) {
-  const roots = [page, ...page.frames().filter((frame) => frame !== page.mainFrame())];
-  for (const root of roots) {
-    const link = root.getByRole('link', { name: VERIFY_LINK }).first();
-    if (await link.isVisible().catch(() => false)) return link;
-    const anchor = root.locator('a, [role="link"]', { hasText: VERIFY_LINK }).first();
-    if (await anchor.isVisible().catch(() => false)) return anchor;
-    const href = root.locator('a[href*="creditstrong.com"], a[href*="confirm/email"]').first();
-    if (await href.isVisible().catch(() => false)) return href;
-  }
-  return null;
+function isHrefExcluded(href, excludeHrefs) {
+  if (!(excludeHrefs instanceof Set) || excludeHrefs.size === 0 || !href) return false;
+  if (excludeHrefs.has(href)) return true;
+  const unwrapped = unwrapVerificationHref(href);
+  return Boolean(unwrapped && excludeHrefs.has(unwrapped));
 }
 
-async function noEmailSelectedVisible(page) {
-  const roots = [page, ...page.frames().filter((frame) => frame !== page.mainFrame())];
-  for (const root of roots) {
-    const empty = root.getByText(/no email selected|please click on an email/i).first();
-    if (await empty.isVisible().catch(() => false)) return true;
-  }
-  return false;
-}
+/**
+ * Parallel, shadow-DOM-piercing, ad-blind scan across all non-ad frames for the
+ * Credit Strong "Please verify your email" row in mail.com's message list.
+ */
+async function locateVerificationSubjectInFrames(
+  page,
+  { rowOrdinal = 0, dispatchDomClick = false, doubleClick = false } = {}
+) {
+  const frames = getNonAdMailFrames(page);
+  return raceFramesFirstTruthy(frames, async (frame) => {
+    const res = await evalFrameFast(
+      frame,
+      ({ ordinal, fireDom, dbl }) => {
+        const adRe =
+          /(?:^|[^a-z0-9])(?:ads?|adslot|ad-slot|adcontainer|ad-container|list-mail-ad|mail-ad|adsby|adition|banner|sponsor|promoted|advertisement|skyscraper)(?:[^a-z0-9]|$)/i;
+        const isVis = (el) => {
+          if (!(el instanceof HTMLElement)) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 8 && r.height >= 6;
+        };
+        const parentAcrossShadow = (node) => {
+          if (!node) return null;
+          if (node.parentElement) return node.parentElement;
+          const root = node.getRootNode?.();
+          return root && root.host instanceof HTMLElement ? root.host : null;
+        };
+        const isAdNode = (node) => {
+          let cur = node;
+          let depth = 0;
+          while (cur && depth < 14) {
+            depth += 1;
+            if (cur instanceof HTMLElement) {
+              const tag = cur.tagName;
+              if (tag === 'IFRAME' || tag === 'INS') return true;
+              const meta = `${cur.id || ''} ${typeof cur.className === 'string' ? cur.className : ''} ${cur.getAttribute('data-testid') || ''} ${cur.getAttribute('data-webdriver') || ''} ${cur.getAttribute('aria-label') || ''}`;
+              if (adRe.test(meta)) return true;
+              if (
+                cur.hasAttribute('data-ad') ||
+                cur.hasAttribute('data-ad-slot') ||
+                cur.hasAttribute('data-google-query-id')
+              ) {
+                return true;
+              }
+            }
+            cur = parentAcrossShadow(cur);
+          }
+          return false;
+        };
 
-async function domClickVerificationSubject(page) {
-  for (const frame of page.frames()) {
-    const clicked = await frame
-      .evaluate(() => {
         const hits = [];
         const visit = (root) => {
           const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
           for (const el of nodes) {
             if (!(el instanceof HTMLElement)) continue;
-            const label = `${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`;
-            const own = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (/please verify your email/i.test(label) || (/please verify your email/i.test(own) && own.length < 180)) {
-              const rect = el.getBoundingClientRect();
-              if (rect.width > 8 && rect.height > 6 && rect.height <= 145) {
-                hits.push(el);
-              }
-            }
             if (el.shadowRoot) visit(el.shadowRoot);
+            if (!isVis(el) || isAdNode(el)) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.height > 165) continue;
+            const label = `${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`.trim();
+            const own = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            const combined = `${label} ${own}`.trim();
+            if (!combined || combined.length > 260) continue;
+            const matchesVerifySubject =
+              /please\s+verify\s+your\s+email/i.test(combined) ||
+              (/noreply@creditstrong\.com|credit\s*strong/i.test(combined) &&
+                /verify\s+your\s+email|confirm\s+your\s+email/i.test(combined));
+            if (matchesVerifySubject) {
+              hits.push(el);
+            }
           }
         };
         visit(document);
+        if (!hits.length) return null;
 
         const findSingleRowContainer = (el) => {
           let cur = el;
           let bestRow = null;
-          while (cur && cur !== document.body && cur !== document.documentElement) {
+          let depth = 0;
+          while (cur && cur !== document.body && cur !== document.documentElement && depth < 12) {
+            depth += 1;
+            if (isAdNode(cur)) return null;
             const r = cur.getBoundingClientRect();
             if (r.height > 165) break;
             if (
-              r.height >= 26 &&
-              r.width >= 140 &&
+              r.height >= 24 &&
+              r.width >= 110 &&
               (cur.matches?.(
-                'li, tr, [role="listitem"], [role="row"], [role="option"], [class*="item" i], [class*="row" i], [tabindex]'
+                'li, tr, [role="listitem"], [role="row"], [role="option"], [class*="mail-item" i], [class*="message-item" i], [class*="list-item" i], [class*="item" i], [class*="row" i], [data-mail-id], [data-message-id], [tabindex]'
               ) ||
                 getComputedStyle(cur).cursor === 'pointer')
             ) {
               bestRow = cur;
             }
-            cur = cur.parentElement;
+            cur = parentAcrossShadow(cur);
           }
           return bestRow;
         };
 
-        const scored = hits
-          .map((el) => {
-            const row = findSingleRowContainer(el);
-            const targetBox = (row || el).getBoundingClientRect();
-            return {
-              el,
+        /* Deduplicate hits belonging to the same message row */
+        const byRow = new Map();
+        for (const el of hits) {
+          const row = findSingleRowContainer(el);
+          const anchor = row || el;
+          const box = anchor.getBoundingClientRect();
+          if (box.width <= 16 || box.height < 8 || box.height > 165) continue;
+          const existing = byRow.get(anchor);
+          const elRect = el.getBoundingClientRect();
+          const elArea = elRect.width * elRect.height;
+          if (!existing || (el !== anchor && elRect.width >= 40 && elArea < existing.subjectArea)) {
+            byRow.set(anchor, {
+              anchor,
               row,
-              top: targetBox.top,
-              left: targetBox.left,
-              area: targetBox.width * targetBox.height,
-              visible: targetBox.width > 10 && targetBox.height > 8 && targetBox.height <= 165,
-            };
-          })
-          .filter((item) => item.visible);
+              subjectEl: el,
+              subjectArea: elArea,
+              top: box.top,
+              area: box.width * box.height,
+            });
+          }
+        }
 
-        /* Prefer topmost single row in the message list (newest email) — never an outer wrapper */
-        scored.sort((a, b) => {
+        const rows = [...byRow.values()];
+        if (!rows.length) return null;
+
+        /* Sort strictly top-to-bottom so row 0 is ALWAYS the topmost (newest, e.g. 08:50 AM) Credit Strong email */
+        rows.sort((a, b) => {
           const aHasRow = a.row ? 0 : 1;
           const bHasRow = b.row ? 0 : 1;
           if (aHasRow !== bHasRow) return aHasRow - bHasRow;
-          if (Math.abs(a.top - b.top) > 10) return a.top - b.top;
+          if (Math.abs(a.top - b.top) > 8) return a.top - b.top;
           return a.area - b.area;
         });
 
-        const best = scored[0];
-        if (!best) return false;
-        const targets = [best.el, best.row].filter(Boolean);
-        for (const el of targets) {
-          const r = el.getBoundingClientRect();
-          const clientX = r.left + Math.min(Math.max(24, r.width * 0.42), 200);
-          const clientY = r.top + r.height * 0.5;
-          const evtInit = { bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0 };
-          if (typeof PointerEvent === 'function') {
-            el.dispatchEvent(new PointerEvent('pointerdown', evtInit));
-            el.dispatchEvent(new PointerEvent('pointerup', evtInit));
-          }
-          el.dispatchEvent(new MouseEvent('mousedown', evtInit));
-          el.dispatchEvent(new MouseEvent('mouseup', evtInit));
-          el.dispatchEvent(new MouseEvent('click', evtInit));
+        const chosen = rows[Math.min(Math.max(0, ordinal), rows.length - 1)];
+        if (!chosen) return null;
+
+        chosen.anchor.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+        const rowRect = chosen.anchor.getBoundingClientRect();
+        const subjRect = chosen.subjectEl.getBoundingClientRect();
+
+        /* Aim directly at the subject text column, avoiding left avatar/checkbox, right star icon, and any ad above */
+        let relX;
+        let relY;
+        if (
+          chosen.subjectEl !== chosen.anchor &&
+          subjRect.width >= 36 &&
+          subjRect.height >= 8 &&
+          subjRect.height <= 80 &&
+          subjRect.top >= rowRect.top - 2 &&
+          subjRect.bottom <= rowRect.bottom + 2
+        ) {
+          relX = subjRect.left + Math.min(Math.max(18, subjRect.width * 0.42), 165);
+          relY = subjRect.top + subjRect.height * 0.5;
+        } else {
+          relX =
+            rowRect.left +
+            (rowRect.width > 160
+              ? Math.min(Math.max(68, rowRect.width * 0.42), Math.max(72, rowRect.width - 56))
+              : rowRect.width * 0.48);
+          relY = rowRect.top + rowRect.height * 0.52;
         }
-        return true;
-      })
-      .catch(() => false);
-    if (clicked) return true;
-  }
-  return false;
+
+        if (fireDom) {
+          const targets =
+            chosen.subjectEl && chosen.subjectEl !== chosen.anchor
+              ? [chosen.subjectEl, chosen.anchor]
+              : [chosen.anchor];
+          for (const t of targets) {
+            const evtInit = {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              view: window,
+              clientX: relX,
+              clientY: relY,
+              button: 0,
+              detail: dbl ? 2 : 1,
+            };
+            if (typeof PointerEvent === 'function') {
+              t.dispatchEvent(new PointerEvent('pointerdown', evtInit));
+              t.dispatchEvent(new PointerEvent('pointerup', evtInit));
+            }
+            t.dispatchEvent(new MouseEvent('mousedown', evtInit));
+            t.dispatchEvent(new MouseEvent('mouseup', evtInit));
+            t.dispatchEvent(new MouseEvent('click', evtInit));
+            if (dbl) {
+              t.dispatchEvent(new MouseEvent('dblclick', evtInit));
+            }
+          }
+        }
+
+        return {
+          relX,
+          relY,
+          totalRows: rows.length,
+        };
+      },
+      { ordinal: rowOrdinal, fireDom: dispatchDomClick, dbl: doubleClick },
+      1300
+    );
+    return res ? { frame, ...res } : null;
+  });
 }
 
-/** Click the Credit Strong row inside mail.com's message list (targeting subject text area, avoiding avatar/checkbox & star icon). */
-async function clickVerificationSubject(page, { doubleClick = false } = {}) {
-  const subject = await findSubject(page);
-  if (subject) {
-    await subject.scrollIntoViewIfNeeded().catch(() => {});
-    const box = await subject.boundingBox().catch(() => null);
-    if (box && box.width > 40 && box.height > 8 && box.height <= 165) {
-      /* Aim at the subject/sender text column (avoiding far-left avatar/checkbox and far-right star button) */
-      const safePos = {
-        x: box.width > 160 ? Math.min(Math.max(62, box.width * 0.42), 210) : Math.max(12, box.width * 0.45),
-        y: Math.max(4, box.height * 0.5),
-      };
-      if (doubleClick) {
-        await subject.dblclick({ position: safePos, timeout: 5000 }).catch(() => {});
-      } else {
-        await subject.click({ position: safePos, timeout: 6000 }).catch(async (err) => {
-          if (!clickWasInterrupted(err)) throw err;
-          await domClickVerificationSubject(page);
+async function hasVerificationSubject(page) {
+  return Boolean(await locateVerificationSubjectInFrames(page));
+}
+
+/**
+ * Parallel, shadow-DOM-piercing, ad-blind scan across all non-ad frames (including nested
+ * `mailbody` / `about:srcdoc` / `about:blank` reading-pane iframes) for the "Verify Email" link.
+ */
+async function locateVerifyLinkInFrames(page, { excludeHrefs = null, dispatchDomClick = false } = {}) {
+  const excludedList = excludeHrefs instanceof Set ? [...excludeHrefs] : [];
+  const frames = getNonAdMailFrames(page);
+
+  /* First look for an actionable (non-excluded) Verify Email link across all frames in parallel */
+  const validHit = await raceFramesFirstTruthy(frames, async (frame) => {
+    const res = await evalFrameFast(
+      frame,
+      ({ verifyLinkReSrc, excludedArr, fireDom }) => {
+        const verifyLinkRe = new RegExp(verifyLinkReSrc, 'i');
+        const excludedSet = new Set(excludedArr || []);
+        const adRe =
+          /(?:^|[^a-z0-9])(?:ads?|adslot|ad-slot|adcontainer|ad-container|list-mail-ad|mail-ad|adsby|adition|banner|sponsor|promoted|advertisement|skyscraper)(?:[^a-z0-9]|$)/i;
+
+        const unwrap = (rawHref) => {
+          const s = String(rawHref || '').trim();
+          if (!s) return '';
+          try {
+            const u = new URL(s, document.baseURI || location.href);
+            if (/creditstrong\.com$/i.test(u.hostname)) return u.href;
+            const isDeref =
+              /(?:^|\.)deref-(?:mail|gmx|web)\.[a-z.]+$/i.test(u.hostname) ||
+              (/mail\.com$/i.test(u.hostname) && /dereferrer|redirect/i.test(u.pathname));
+            const redir =
+              u.searchParams.get('redirectUrl') || u.searchParams.get('url') || u.searchParams.get('target') || '';
+            if (redir) {
+              const inner = new URL(redir);
+              if (/^https?:$/i.test(inner.protocol) && (isDeref || /creditstrong\.com$/i.test(inner.hostname))) {
+                return inner.href;
+              }
+            }
+          } catch {
+            /* ignore */
+          }
+          return '';
+        };
+
+        const isVis = (el) => {
+          if (!(el instanceof HTMLElement)) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 10 && r.height > 8;
+        };
+        const parentAcrossShadow = (node) => {
+          if (!node) return null;
+          if (node.parentElement) return node.parentElement;
+          const root = node.getRootNode?.();
+          return root && root.host instanceof HTMLElement ? root.host : null;
+        };
+        const isAdNode = (node) => {
+          let cur = node;
+          let depth = 0;
+          while (cur && depth < 14) {
+            depth += 1;
+            if (cur instanceof HTMLElement) {
+              if (cur.tagName === 'IFRAME' || cur.tagName === 'INS') return true;
+              const meta = `${cur.id || ''} ${typeof cur.className === 'string' ? cur.className : ''} ${cur.getAttribute('aria-label') || ''}`;
+              if (adRe.test(meta)) return true;
+            }
+            cur = parentAcrossShadow(cur);
+          }
+          return false;
+        };
+
+        const candidates = [];
+        const visit = (root) => {
+          const nodes = root.querySelectorAll ? root.querySelectorAll('a, [role="link"], button') : [];
+          for (const el of nodes) {
+            if (!(el instanceof HTMLElement)) continue;
+            if (!isVis(el) || isAdNode(el)) continue;
+            const rawHref = el instanceof HTMLAnchorElement ? el.href || '' : el.getAttribute('href') || '';
+            if (/^mailto:|^javascript:/i.test(rawHref)) continue;
+            const unwrapped = unwrap(rawHref);
+            const effectiveHref = unwrapped || rawHref;
+            const imgAlts = [...el.querySelectorAll('img[alt]')]
+              .map((img) => img.getAttribute('alt') || '')
+              .join(' ');
+            const label = `${el.innerText || el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${imgAlts}`
+              .replace(/\s+/g, ' ')
+              .trim();
+
+            if (/unsubscribe|privacy\s+policy|terms\s+of|contact\s+us|manage\s+preferences/i.test(label)) continue;
+
+            const textMatch = verifyLinkRe.test(label);
+            const hrefMatch =
+              /confirm\/email|verify[-_]?email/i.test(effectiveHref) ||
+              (/creditstrong\.com/i.test(effectiveHref) && /confirm|verify|token|email/i.test(effectiveHref));
+
+            if (!textMatch && !hrefMatch) continue;
+
+            const excluded =
+              (rawHref && excludedSet.has(rawHref)) || (unwrapped && excludedSet.has(unwrapped));
+            candidates.push({
+              el,
+              href: rawHref || effectiveHref,
+              unwrappedHref: unwrapped,
+              excluded,
+              priority: textMatch && hrefMatch ? 0 : textMatch ? 1 : 2,
+            });
+          }
+          const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const host of all) {
+            if (host.shadowRoot) visit(host.shadowRoot);
+          }
+        };
+        visit(document);
+
+        if (!candidates.length) return null;
+        candidates.sort((a, b) => {
+          if (a.excluded !== b.excluded) return a.excluded ? 1 : -1;
+          return a.priority - b.priority;
         });
-      }
-    } else {
-      await subject.click({ timeout: 6000 }).catch(async () => {
-        await domClickVerificationSubject(page);
-      });
-    }
-    await sleep(950);
-    if (await noEmailSelectedVisible(page)) {
-      await domClickVerificationSubject(page);
-    }
-    return true;
+
+        const best = candidates[0];
+        if (best.excluded) {
+          return { excludedOnly: true, href: best.href, unwrappedHref: best.unwrappedHref };
+        }
+
+        /* If mail.com wrapped the verification URL in deref-mail.com, unwrap it directly on the anchor with
+           rel="noreferrer noopener" so clicking opens Credit Strong directly without failing on deref-mail.com! */
+        if (
+          best.unwrappedHref &&
+          best.el instanceof HTMLAnchorElement &&
+          /(?:^|\/\/|\.)deref-(?:mail|gmx|web)\./i.test(best.href)
+        ) {
+          best.el.setAttribute('rel', 'noreferrer noopener');
+          best.el.href = best.unwrappedHref;
+        }
+
+        best.el.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+        const r = best.el.getBoundingClientRect();
+        const relX = r.left + r.width * 0.5;
+        const relY = r.top + r.height * 0.5;
+
+        if (fireDom) {
+          best.el.click();
+        }
+
+        return {
+          excludedOnly: false,
+          href: best.unwrappedHref || best.href,
+          rawHref: best.href,
+          unwrappedHref: best.unwrappedHref,
+          relX,
+          relY,
+        };
+      },
+      { verifyLinkReSrc: VERIFY_LINK.source, excludedArr: excludedList, fireDom: dispatchDomClick },
+      1300
+    );
+    if (!res || res.excludedOnly) return null;
+    return { frame, ...res };
+  });
+
+  if (validHit) return validHit;
+
+  /* If exclusions exist and no non-excluded link matched, check quickly whether an excluded link is open */
+  if (excludedList.length > 0) {
+    const excludedHit = await raceFramesFirstTruthy(frames, async (frame) => {
+      const res = await evalFrameFast(
+        frame,
+        ({ verifyLinkReSrc, excludedArr }) => {
+          const verifyLinkRe = new RegExp(verifyLinkReSrc, 'i');
+          const excludedSet = new Set(excludedArr || []);
+          for (const el of document.querySelectorAll('a[href]')) {
+            const raw = el.href || '';
+            const txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if ((verifyLinkRe.test(txt) || /confirm\/email|creditstrong\.com/i.test(raw)) && excludedSet.has(raw)) {
+              return { excludedOnly: true, href: raw };
+            }
+          }
+          return null;
+        },
+        { verifyLinkReSrc: VERIFY_LINK.source, excludedArr: excludedList },
+        900
+      );
+      return res ? { frame, ...res } : null;
+    });
+    if (excludedHit) return excludedHit;
   }
-  return domClickVerificationSubject(page);
+
+  return null;
+}
+
+async function noEmailSelectedVisible(page) {
+  const frames = getNonAdMailFrames(page);
+  const found = await raceFramesFirstTruthy(frames, async (frame) =>
+    evalFrameFast(
+      frame,
+      () => {
+        const isVis = (el) => {
+          if (!(el instanceof HTMLElement)) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 12 && r.height > 8;
+        };
+        const check = (root) => {
+          const txt = (root === document ? document.body?.innerText || '' : '').replace(/\s+/g, ' ');
+          if (root === document && !/no email selected|please click on an email/i.test(txt)) {
+            /* Still check shadow roots in case web components wrap the empty state */
+          }
+          const nodes = root.querySelectorAll ? root.querySelectorAll('div, p, span, h1, h2, h3, h4, section') : [];
+          for (const el of nodes) {
+            if (!isVis(el)) continue;
+            const own = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (own.length <= 140 && /no email selected|please click on an email/i.test(own)) {
+              return true;
+            }
+          }
+          const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const host of all) {
+            if (host.shadowRoot && check(host.shadowRoot)) return true;
+          }
+          return false;
+        };
+        return check(document);
+      },
+      undefined,
+      1050
+    )
+  );
+  return Boolean(found);
+}
+
+/**
+ * Click the Credit Strong row inside mail.com's message list (targeting subject text area,
+ * completely ignoring any ad slot above the message list, avatar/checkbox on the left, and star on the right).
+ */
+async function clickVerificationSubject(page, { doubleClick = false, rowOrdinal = 0 } = {}) {
+  const hit = await locateVerificationSubjectInFrames(page, {
+    rowOrdinal,
+    dispatchDomClick: false,
+    doubleClick,
+  });
+  if (!hit) return null;
+
+  let clickedViaMouse = false;
+  const pagePt = await framePointToPagePoint(page, hit.frame, hit.relX, hit.relY);
+  if (pagePt) {
+    if (doubleClick) {
+      await page.mouse.dblclick(pagePt.x, pagePt.y, { delay: 55 }).catch(() => {});
+    } else {
+      await page.mouse.click(pagePt.x, pagePt.y, { delay: 45 }).catch(() => {});
+    }
+    clickedViaMouse = true;
+  }
+
+  if (!clickedViaMouse) {
+    await locateVerificationSubjectInFrames(page, {
+      rowOrdinal,
+      dispatchDomClick: true,
+      doubleClick,
+    });
+    return hit;
+  }
+
+  await sleep(680);
+  if (await noEmailSelectedVisible(page)) {
+    await locateVerificationSubjectInFrames(page, {
+      rowOrdinal,
+      dispatchDomClick: true,
+      doubleClick,
+    });
+  }
+  return hit;
 }
 
 function mailPages(context, loginPage) {
@@ -1258,38 +2048,132 @@ function mailPages(context, loginPage) {
   return pages;
 }
 
-async function clickInboxFolder(page) {
-  const roots = [page, ...page.frames().filter((frame) => frame !== page.mainFrame())];
-  for (const root of roots) {
-    if (!isMailClientUrl(root.url?.() || page.url())) continue;
-    const folder = root
-      .getByRole('link', { name: /^inbox(?:\s+\d+)?$/i })
-      .or(root.getByRole('treeitem', { name: /^inbox(?:\s+\d+)?$/i }))
-      .first();
-    if (await folder.isVisible().catch(() => false)) {
-      await folder.click({ timeout: 4000 }).catch(() => {});
-      await sleep(rand(450, 900));
-      return;
-    }
+async function clickMailControlInFrames(page, matcherFn, arg = undefined) {
+  const pageUrl = safePageUrl(page);
+  const frames = getNonAdMailFrames(page).filter((f) => isMailClientUrl(safePageUrl(f) || pageUrl));
+  const hit = await raceFramesFirstTruthy(frames, async (frame) => {
+    const pt = await evalFrameFast(frame, matcherFn, arg, 1100);
+    return pt ? { frame, ...pt } : null;
+  });
+  if (!hit) return false;
+  const pagePt = await framePointToPagePoint(page, hit.frame, hit.relX, hit.relY);
+  if (pagePt) {
+    await page.mouse.click(pagePt.x, pagePt.y, { delay: 40 }).catch(() => {});
   }
+  await sleep(rand(420, 820));
+  return true;
+}
+
+async function clickInboxFolder(page) {
+  await clickMailControlInFrames(page, () => {
+    const isVis = (el) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 12 && r.height > 10 && r.height < 90;
+    };
+    const search = (root) => {
+      const nodes = root.querySelectorAll
+        ? root.querySelectorAll('a, button, [role="treeitem"], [role="link"], [role="button"], li')
+        : [];
+      for (const el of nodes) {
+        if (!isVis(el)) continue;
+        const txt = `${el.innerText || el.textContent || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (/^inbox(?:\s+\d+)?(?:\s+unread.*)?$/i.test(txt)) {
+          el.scrollIntoView?.({ block: 'nearest' });
+          const r = el.getBoundingClientRect();
+          el.click();
+          return { relX: r.left + r.width * 0.45, relY: r.top + r.height * 0.5 };
+        }
+      }
+      const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (const host of all) {
+        if (host.shadowRoot) {
+          const hit = search(host.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    return search(document);
+  });
 }
 
 async function refreshMailInbox(page) {
-  const roots = [page, ...page.frames().filter((frame) => frame !== page.mainFrame())];
-  for (const root of roots) {
-    if (!isMailClientUrl(root.url?.() || page.url())) continue;
-    const refreshBtn = root
-      .locator(
-        'button[title*="refresh" i], a[title*="refresh" i], [role="button"][title*="refresh" i], [aria-label*="refresh" i], [data-webdriver*="refresh" i]'
-      )
-      .first();
-    if (await refreshBtn.isVisible().catch(() => false)) {
-      await refreshBtn.click({ timeout: 4000 }).catch(() => {});
-      await sleep(rand(500, 950));
-      return;
-    }
+  const clickedRefresh = await clickMailControlInFrames(page, () => {
+    const isVis = (el) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 8 && r.height > 8 && r.height < 90;
+    };
+    const sel =
+      'button[title*="refresh" i], a[title*="refresh" i], [role="button"][title*="refresh" i], [aria-label*="refresh" i], [data-webdriver*="refresh" i], [class*="refresh" i]';
+    const search = (root) => {
+      const nodes = root.querySelectorAll ? root.querySelectorAll(sel) : [];
+      for (const el of nodes) {
+        if (!isVis(el)) continue;
+        const r = el.getBoundingClientRect();
+        el.click();
+        return { relX: r.left + r.width * 0.5, relY: r.top + r.height * 0.5 };
+      }
+      const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      for (const host of all) {
+        if (host.shadowRoot) {
+          const hit = search(host.shadowRoot);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
+    return search(document);
+  });
+  if (!clickedRefresh) {
+    await clickInboxFolder(page);
   }
-  await clickInboxFolder(page);
+}
+
+async function clickLoadExternalImagesIfPresent(page) {
+  const frames = getNonAdMailFrames(page);
+  await raceFramesFirstTruthy(frames, async (frame) =>
+    evalFrameFast(
+      frame,
+      () => {
+        const isVis = (el) => {
+          if (!(el instanceof HTMLElement)) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden') return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 16 && r.height > 10;
+        };
+        const search = (root) => {
+          const nodes = root.querySelectorAll ? root.querySelectorAll('button, a, [role="button"]') : [];
+          for (const el of nodes) {
+            if (!isVis(el)) continue;
+            const txt = (el.innerText || el.textContent || el.getAttribute('aria-label') || '')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (/^(?:load\s+external\s+images|display\s+images|show\s+images|show\s+content)$/i.test(txt)) {
+              el.click();
+              return true;
+            }
+          }
+          const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const host of all) {
+            if (host.shadowRoot && search(host.shadowRoot)) return true;
+          }
+          return false;
+        };
+        return search(document);
+      },
+      undefined,
+      900
+    )
+  );
 }
 
 async function openVerificationMessage(context, loginPage, shouldStop, { excludeHrefs = null, log = null } = {}) {
@@ -1305,17 +2189,14 @@ async function openVerificationMessage(context, loginPage, shouldStop, { exclude
     const inbox = (await findInboxPage(context, loginPage)) || loginPage;
     await activateTabIfHidden(inbox);
 
-    /* Fast check first: if the Verify Email button is ALREADY loaded and visible in the reading pane, use it right away! */
-    const existingLink = await findVerifyLink(inbox);
-    if (existingLink) {
-      const existingHref = (await existingLink.evaluate((el) => el.href || '').catch(() => '')).trim();
-      if (!hasExclusions || !existingHref || !excludeHrefs.has(existingHref)) {
-        return inbox;
-      }
+    /* Fast parallel check first: if a valid Verify Email button is ALREADY visible in the reading pane, use it immediately! */
+    const existingLink = await locateVerifyLinkInFrames(inbox, { excludeHrefs });
+    if (existingLink && !existingLink.excludedOnly) {
+      return inbox;
     }
 
     /* Only reload the browser tab if the MAIN page itself crashed to "This site can't be reached" / 502-504
-       (never reload when the inbox UI / email list is already rendered on screen!) */
+       (NEVER reload because of broken/hanging ad iframes or when the inbox UI / email list is rendered!) */
     const mainErr = await inspectFrameNetworkError(inbox);
     if (mainErr.hasError && inboxReloadCount < maxInboxReloads) {
       inboxReloadCount += 1;
@@ -1332,74 +2213,94 @@ async function openVerificationMessage(context, loginPage, shouldStop, { exclude
       await ensureHealthyInboxPage(inbox, shouldStop, log);
     }
 
-    /* Do NOT hit the in-app Refresh button on pass 0 when an unexcluded verification email may already be sitting in the list */
-    const subjectAlreadyVisible = !hasExclusions && Boolean(await findSubject(inbox));
+    /* Do NOT hit the in-app Refresh button on pass 0 when an unexcluded verification email is already visible in the list */
+    const subjectAlreadyVisible = !hasExclusions && (await hasVerificationSubject(inbox));
     if (!subjectAlreadyVisible && (hasExclusions || (passes > 0 && passes % 3 === 0))) {
       await refreshMailInbox(inbox);
     }
     passes += 1;
 
     for (const candidate of mailPages(context, inbox)) {
-      if (!(await clickVerificationSubject(candidate))) continue;
-      await activateTabIfHidden(candidate);
+      let rowOrdinal = 0;
+      let maxOrdinalsToTry = 1;
 
-      /* Wait patiently (up to 24s) for the right-hand reading pane to finish loading the email content — ZERO page reloads! */
-      const clickStartedAt = Date.now();
-      const linkDeadline = clickStartedAt + (hasExclusions ? 11000 : 24000);
-      let reclicked = false;
-      let doubleClicked = false;
-      let sawExcludedOnly = false;
+      while (rowOrdinal < maxOrdinalsToTry) {
+        const clickedRow = await clickVerificationSubject(candidate, { rowOrdinal });
+        if (!clickedRow) break;
+        if (hasExclusions && clickedRow.totalRows > 1) {
+          maxOrdinalsToTry = Math.min(clickedRow.totalRows, 2);
+        }
+        await activateTabIfHidden(candidate);
 
-      while (Date.now() < linkDeadline) {
-        checkStop(shouldStop);
-        const link = await findVerifyLink(candidate);
-        if (link) {
-          const href = (await link.evaluate((el) => el.href || '').catch(() => '')).trim();
-          if (!hasExclusions || !href || !excludeHrefs.has(href)) {
+        /* Wait patiently (up to 24s) for the right-hand reading pane to finish loading the email content — ZERO page reloads! */
+        const clickStartedAt = Date.now();
+        const linkDeadline = clickStartedAt + (hasExclusions ? 11000 : 24000);
+        let reclicked = false;
+        let doubleClicked = false;
+        let triedExternalImages = false;
+        let sawExcludedOnly = false;
+
+        while (Date.now() < linkDeadline) {
+          checkStop(shouldStop);
+          const linkHit = await locateVerifyLinkInFrames(candidate, { excludeHrefs });
+          if (linkHit && !linkHit.excludedOnly) {
             return candidate;
           }
-          sawExcludedOnly = true;
-          break;
-        }
-
-        /* Only abort waiting early if the main tab itself crashed to a network error screen */
-        const tabErr = await inspectFrameNetworkError(candidate);
-        if (tabErr.hasError) {
-          break;
-        }
-
-        const elapsed = Date.now() - clickStartedAt;
-        if (!reclicked && elapsed > 2200 && (await noEmailSelectedVisible(candidate))) {
-          reclicked = true;
-          await clickVerificationSubject(candidate);
-        } else if (!doubleClicked && elapsed > 5500 && (await noEmailSelectedVisible(candidate))) {
-          doubleClicked = true;
-          await clickVerificationSubject(candidate, { doubleClick: true });
-        }
-
-        const roots = [candidate, ...candidate.frames().filter((frame) => frame !== candidate.mainFrame())];
-        for (const root of roots) {
-          const images = root
-            .getByRole('button', { name: /load external images|display images|show images|show content/i })
-            .first();
-          if (await images.isVisible().catch(() => false)) {
-            await images.click({ timeout: 3500 }).catch(() => {});
+          if (linkHit && linkHit.excludedOnly) {
+            sawExcludedOnly = true;
             break;
           }
-        }
-        await sleepWithStop(500, shouldStop);
-      }
 
-      if (sawExcludedOnly) {
-        /* Older link was expired; gently use mail.com's own refresh icon on the next pass (no full page reload) */
-        continue;
+          /* Only abort waiting early if the main tab itself crashed to a network error screen */
+          const tabErr = await inspectFrameNetworkError(candidate);
+          if (tabErr.hasError) {
+            break;
+          }
+
+          const elapsed = Date.now() - clickStartedAt;
+          if (!reclicked && elapsed > 2000 && (await noEmailSelectedVisible(candidate))) {
+            reclicked = true;
+            await clickVerificationSubject(candidate, { rowOrdinal });
+          } else if (!doubleClicked && elapsed > 4800 && (await noEmailSelectedVisible(candidate))) {
+            doubleClicked = true;
+            await clickVerificationSubject(candidate, { doubleClick: true, rowOrdinal });
+          }
+
+          if (!triedExternalImages && elapsed > 2400) {
+            triedExternalImages = true;
+            await clickLoadExternalImagesIfPresent(candidate);
+          }
+
+          await sleepWithStop(450, shouldStop);
+        }
+
+        if (sawExcludedOnly && rowOrdinal + 1 < maxOrdinalsToTry) {
+          rowOrdinal += 1;
+          continue;
+        }
+        break;
       }
     }
 
-    if (!lookedInSpam && Date.now() > deadline - 50000) {
+    /* Only check Spam/Junk folder when actually inside the navigator/3c webmail client (NEVER on www.mail.com!) */
+    if (!lookedInSpam && Date.now() > deadline - 50000 && isMailClientUrl(safePageUrl(inbox))) {
       lookedInSpam = true;
-      const spam = inbox.getByRole('link', { name: /spam|junk/i }).or(inbox.getByText(/^spam$|^junk$/i)).first();
-      if (await spam.isVisible().catch(() => false)) await realClick(inbox, spam).catch(() => {});
+      await clickMailControlInFrames(inbox, () => {
+        const nodes = document.querySelectorAll('a, button, [role="treeitem"], [role="link"], li');
+        for (const el of nodes) {
+          if (!(el instanceof HTMLElement)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 10 || r.height <= 10 || r.height > 90) continue;
+          const txt = `${el.innerText || el.textContent || ''} ${el.getAttribute('title') || ''}`
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (/^(?:spam|junk)(?:\s+\d+)?$/i.test(txt)) {
+            el.click();
+            return { relX: r.left + r.width * 0.45, relY: r.top + r.height * 0.5 };
+          }
+        }
+        return null;
+      });
     }
     await sleepWithStop(hasExclusions ? 2400 : 1800, shouldStop);
   }
@@ -1448,27 +2349,18 @@ export async function isCreditStrongEmailGateOnPage(page) {
   );
 }
 
-function extractDirectCreditStrongVerifyUrl(href) {
-  const s = String(href || '').trim();
-  if (!s) return '';
-  try {
-    const u = new URL(s);
-    if (/creditstrong\.com$/i.test(u.hostname)) return u.href;
-    const redir = u.searchParams.get('redirectUrl') || u.searchParams.get('url') || '';
-    if (redir) {
-      const inner = new URL(redir);
-      if (/creditstrong\.com$/i.test(inner.hostname)) return inner.href;
-    }
-  } catch {
-    /* ignore invalid URL */
-  }
-  return '';
-}
-
-async function verificationOutcome(context, { ignoreTabs = null } = {}) {
+async function verificationOutcome(context, { preClickTabUrls = null } = {}) {
   for (const candidate of context.pages()) {
     trackPageNavigations(candidate);
-    const text = await candidate.locator('body').innerText({ timeout: 800 }).catch(() => '');
+    const cUrl = safePageUrl(candidate);
+    if (!cUrl || cUrl === 'about:blank' || /^(?:chrome|devtools|about):/i.test(cUrl)) continue;
+    if (/mail\.com/i.test(cUrl) && !/creditstrong\.com/i.test(cUrl)) continue;
+
+    const isNewOrNavigatedVerifyTab =
+      !(preClickTabUrls instanceof Map) || !preClickTabUrls.has(candidate) || preClickTabUrls.get(candidate) !== cUrl;
+
+    const text =
+      (await evalFrameFast(candidate, () => document.body?.innerText || '', undefined, 900)) || '';
     if (/successfully\s+verified|email\s+(?:has\s+been|is)\s+verified|already\s+verified/i.test(text)) {
       return { state: 'verified', tab: candidate };
     }
@@ -1482,7 +2374,7 @@ async function verificationOutcome(context, { ignoreTabs = null } = {}) {
     if (/we'll be right back|temporarily down for maintenance/i.test(text)) {
       return { state: 'maintenance', tab: candidate };
     }
-    if (!(ignoreTabs instanceof Set && ignoreTabs.has(candidate))) {
+    if (isNewOrNavigatedVerifyTab) {
       const netErr = await inspectFrameNetworkError(candidate);
       if (netErr.hasError) {
         return { state: 'unreachable', tab: candidate, reason: netErr.reason };
@@ -1498,7 +2390,10 @@ async function returnToApplication(context, creditPage, shouldStop) {
   while (Date.now() < deadline && !confirmed) {
     checkStop(shouldStop);
     for (const candidate of context.pages()) {
-      const text = await candidate.locator('body').innerText({ timeout: 800 }).catch(() => '');
+      const cUrl = safePageUrl(candidate);
+      if (/mail\.com/i.test(cUrl) && !/creditstrong\.com/i.test(cUrl)) continue;
+      const text =
+        (await evalFrameFast(candidate, () => document.body?.innerText || '', undefined, 900)) || '';
       if (/successfully\s+verified|email\s+(?:has\s+been|is)\s+verified|already\s+verified/i.test(text)) {
         confirmed = true;
         break;
@@ -1509,17 +2404,15 @@ async function returnToApplication(context, creditPage, shouldStop) {
   if (!confirmed) return false;
   for (const candidate of [...context.pages()]) {
     if (candidate === creditPage) continue;
-    let url = '';
-    try {
-      url = candidate.url();
-    } catch {
+    const url = safePageUrl(candidate);
+    if (!url) continue;
+    if (/mail\.com|confirm\/email/i.test(url)) {
+      await candidate.close().catch(() => {});
       continue;
     }
-    const text = await candidate.locator('body').innerText({ timeout: 800 }).catch(() => '');
-    if (
-      /mail\.com|confirm\/email/i.test(url) ||
-      /successfully\s+verified|email\s+(?:has\s+been|is)\s+verified|already\s+verified/i.test(text)
-    ) {
+    const text =
+      (await evalFrameFast(candidate, () => document.body?.innerText || '', undefined, 800)) || '';
+    if (/successfully\s+verified|email\s+(?:has\s+been|is)\s+verified|already\s+verified/i.test(text)) {
       await candidate.close().catch(() => {});
     }
   }
@@ -1527,28 +2420,44 @@ async function returnToApplication(context, creditPage, shouldStop) {
   return true;
 }
 
-async function clickVerifyEmail(context, page, shouldStop) {
+async function clickVerifyEmail(context, page, shouldStop, { excludeHrefs = null } = {}) {
   checkStop(shouldStop);
-  const link = await findVerifyLink(page);
-  if (!link) throw new Error('The Verify Email button was not in the message. mail.com is left open.');
-  const href = (await link.evaluate((el) => el.href || '').catch(() => '')).trim();
-  const beforeUrl = page.url();
+  const hit = await locateVerifyLinkInFrames(page, { excludeHrefs, dispatchDomClick: false });
+  if (!hit || hit.excludedOnly) {
+    throw new Error('The Verify Email button was not in the message. mail.com is left open.');
+  }
+  const href = String(hit.href || '').trim();
+  const directUrl = unwrapVerificationHref(href) || href;
+  const beforeUrl = safePageUrl(page);
   const beforeCount = context.pages().length;
-  await realClick(page, link).catch((err) => {
-    if (!clickWasInterrupted(err)) throw err;
-  });
-  const deadline = Date.now() + 12000;
+
+  const pagePt = await framePointToPagePoint(page, hit.frame, hit.relX, hit.relY);
+  if (pagePt) {
+    await page.mouse.move(pagePt.x, pagePt.y, { steps: rand(4, 9) }).catch(() => {});
+    await sleep(rand(120, 280));
+    await page.mouse.click(pagePt.x, pagePt.y, { delay: 45 }).catch(() => {});
+  } else {
+    await locateVerifyLinkInFrames(page, { excludeHrefs, dispatchDomClick: true });
+  }
+
+  let firedDomFallback = !pagePt;
+  const deadline = Date.now() + 5500;
   while (Date.now() < deadline) {
     checkStop(shouldStop);
-    if (context.pages().length > beforeCount) return href;
-    if (page.url() !== beforeUrl) return href;
-    await sleep(400);
+    if (context.pages().length > beforeCount) return href || directUrl;
+    if (safePageUrl(page) !== beforeUrl) return href || directUrl;
+    if (!firedDomFallback && Date.now() > deadline - 3200) {
+      firedDomFallback = true;
+      await locateVerifyLinkInFrames(page, { excludeHrefs, dispatchDomClick: true });
+    }
+    await sleep(320);
   }
-  if (href && /^https?:/i.test(href)) {
+
+  if (directUrl && /^https?:/i.test(directUrl)) {
     const tab = await context.newPage();
-    await tab.goto(href, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await tab.goto(directUrl, { waitUntil: 'domcontentloaded', timeout: 60000 }).catch(() => {});
     await activateTabIfHidden(tab);
-    return href;
+    return href || directUrl;
   }
   throw new Error('Verify Email was clicked but the link did not open. mail.com is left open.');
 }
@@ -1586,8 +2495,8 @@ export async function verifyCreditStrongEmail(
   { email, password, accountPassword = '', creditPage, knownUnverifiedGate = false, onLog, shouldStop } = {}
 ) {
   const log = (line) => {
-    console.log(line);
-    onLog?.(line);
+    if (typeof onLog === 'function') onLog(line);
+    else console.log(line);
   };
   let unverifiedGateKnown = Boolean(knownUnverifiedGate);
   const expiredHrefs = new Set();
@@ -1596,6 +2505,7 @@ export async function verifyCreditStrongEmail(
   await activateTabIfHidden(page);
   try {
     let verified = false;
+    let lastSignInFailed = false;
     for (let round = 1; round <= 4 && !verified; round++) {
       checkStop(shouldStop);
       let signedIn = await findInboxPage(context, page);
@@ -1606,10 +2516,12 @@ export async function verifyCreditStrongEmail(
         }
       }
       if (!signedIn) {
-        log(round === 1 ? `Opening mail.com for ${email}` : `Reloading mail.com and retrying sign-in (round ${round}/4)…`);
+        log(round === 1 ? `Opening mail.com for ${email}` : `Reconnecting to mail.com (round ${round}/4)…`);
         try {
-          signedIn = await signIn(page, email, password, shouldStop, log, { forceReload: round > 1 });
+          signedIn = await signIn(page, email, password, shouldStop, log, { forceReload: lastSignInFailed });
+          lastSignInFailed = false;
         } catch (err) {
+          lastSignInFailed = true;
           if (err.code === 'STOPPED' || err.code === 'MAIL_STILL_LOADING' || shouldStop?.()) throw err;
           signedIn = await findInboxPage(context, page);
           if (!signedIn) {
@@ -1654,10 +2566,10 @@ export async function verifyCreditStrongEmail(
       for (let attempt = 1; attempt <= 3 && !verified; attempt++) {
         checkStop(shouldStop);
         log(attempt === 1 ? 'Clicking Verify Email in this browser.' : 'Clicking Verify Email again.');
-        const preClickTabs = new Set([creditPage, inbox].filter(Boolean));
+        const preClickTabUrls = new Map(context.pages().map((p) => [p, safePageUrl(p)]));
         let clickedHref = '';
         try {
-          clickedHref = await clickVerifyEmail(context, inbox, shouldStop);
+          clickedHref = await clickVerifyEmail(context, inbox, shouldStop, { excludeHrefs: expiredHrefs });
         } catch (err) {
           if (err.code === 'STOPPED' || shouldStop?.()) throw err;
           log(`${err.message || 'Verify Email was not clicked.'} Opening the message again.`);
@@ -1671,15 +2583,17 @@ export async function verifyCreditStrongEmail(
         let outcome = { state: '', tab: null };
         while (Date.now() < until) {
           checkStop(shouldStop);
-          outcome = await verificationOutcome(context, { ignoreTabs: preClickTabs });
+          outcome = await verificationOutcome(context, { preClickTabUrls });
           if (outcome.state === 'unreachable' && outcome.tab && verifyTabReloads < 3) {
             verifyTabReloads += 1;
-            const directVerifyUrl = extractDirectCreditStrongVerifyUrl(clickedHref);
-            const fallbackVerifyUrl =
-              verifyTabReloads >= 2 && directVerifyUrl ? directVerifyUrl : clickedHref || directVerifyUrl;
+            const directVerifyUrl = unwrapVerificationHref(clickedHref);
+            /* Bypass deref-mail.com immediately on the very first failure if redirectUrl can be unwrapped */
+            const fallbackVerifyUrl = directVerifyUrl || clickedHref;
             await reloadPageAfterGap(outcome.tab, {
               fallbackUrl: fallbackVerifyUrl || 'https://apply.creditstrong.com/Consumer/home',
-              gapMs: 2500 + verifyTabReloads * 1200,
+              preferFallbackUrl: Boolean(directVerifyUrl),
+              pageLabel: 'verification link',
+              gapMs: 2200 + verifyTabReloads * 1100,
               attempt: verifyTabReloads,
               maxAttempts: 3,
               reason: outcome.reason || "verification link couldn't be reached",
@@ -1699,7 +2613,11 @@ export async function verifyCreditStrongEmail(
         }
 
         if (outcome.state === 'expired') {
-          if (clickedHref) expiredHrefs.add(clickedHref);
+          if (clickedHref) {
+            expiredHrefs.add(clickedHref);
+            const unwrappedExpired = unwrapVerificationHref(clickedHref);
+            if (unwrappedExpired) expiredHrefs.add(unwrappedExpired);
+          }
           const expiredTab = outcome.tab || creditPage || page;
 
           /* If we already saw "Please verify your email address" on Credit Strong and clicked "Send another link",
@@ -1740,6 +2658,7 @@ export async function verifyCreditStrongEmail(
               {
                 email,
                 password: accountPassword,
+                mailboxPassword: password,
                 shouldStop,
                 log,
                 timeoutMs: 32000,
@@ -1813,9 +2732,12 @@ export async function verifyCreditStrongEmail(
             await candidate.close().catch(() => {});
           }
         }
-        if (!/mail\.com/i.test(inbox.url())) await inbox.goBack({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+        if (!/mail\.com/i.test(safePageUrl(inbox))) {
+          await inbox.goBack({ waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+        }
         await activateTabIfHidden(inbox);
-        if (!(await findVerifyLink(inbox))) {
+        const existingValid = await locateVerifyLinkInFrames(inbox, { excludeHrefs: expiredHrefs });
+        if (!existingValid || existingValid.excludedOnly) {
           inbox = await openVerificationMessage(context, inbox, shouldStop, { excludeHrefs: expiredHrefs, log }).catch(
             () => inbox
           );
@@ -1843,5 +2765,337 @@ export async function verifyCreditStrongEmail(
     }
     log(err.message || 'mail.com verification did not finish.');
     return false;
+  }
+}
+
+const OTP_EMAIL_ROW_RE =
+  /credit\s*strong|creditstrong|verify\s+it\s+is\s+you|verification\s+code|security\s+code|one[- ]?time|passcode|login\s+code|authentication\s+code|unrecognized\s+device/i;
+
+const LINK_ONLY_WELCOME_SUBJECT_RE = /please\s+verify\s+your\s+email/i;
+
+export function extractCreditStrongOtpFromText(rawText, excludeCodes = null) {
+  const excluded = excludeCodes instanceof Set ? excludeCodes : new Set();
+  if (!rawText) return '';
+
+  /* Strip common false-positive numeric patterns (state+ZIP, masked phone, dates, times, copyright years) */
+  const cleaned = String(rawText)
+    .replace(/\b[A-Z]{2}\s+\d{5}(?:-\d{4})?\b/g, ' ')
+    .replace(/\*{2,}[-.\s]*\d{4}\b/g, ' ')
+    .replace(/(?:©|copyright)\s*20\d{2}\b/gi, ' ')
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm)?\b/gi, ' ')
+    .replace(/\b\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/g, ' ');
+
+  const acceptCandidate = (val) => {
+    const c = String(val || '').trim();
+    if (!/^\d{4,8}$/.test(c)) return '';
+    if (c.length === 4 && /^20[23]\d$/.test(c)) return '';
+    if (excluded.has(c)) return '';
+    return c;
+  };
+
+  /* 1. Explicit labeled code patterns ("verification code: 482910", "code is 482910", "482910 is your verification code") */
+  const explicitPatterns = [
+    /(?:verification|security|one[- ]?time|authentication|login|access|temporary|confirmation)\s+(?:code|passcode|otp|pin)(?:\s+is)?[\s:–-]*(\d{4,8})\b/gi,
+    /\b(?:code|passcode|otp)(?:\s+is|:)[\s:–-]*(\d{4,8})\b/gi,
+    /\b(\d{4,8})\s+is\s+your\s+(?:credit\s*strong\s+)?(?:verification|security|one[- ]?time|authentication|login)?\s*(?:code|passcode|otp)\b/gi,
+  ];
+  for (const re of explicitPatterns) {
+    for (const m of cleaned.matchAll(re)) {
+      const hit = acceptCandidate(m[1]);
+      if (hit) return hit;
+    }
+  }
+
+  /* Only check standalone-line / bare 6-digit tokens if the text actually looks like a code/device-verification message */
+  const hasCodeContext =
+    /\b(?:code|passcode|otp|verify\s+it\s+is\s+you|device\s+isn['’]?t\s+recognized|unrecognized\s+device|enter\s+this|expires?\s+in\s+\d+\s*min)/i.test(
+      cleaned
+    );
+  if (!hasCodeContext) return '';
+
+  /* 2. Prominent standalone numeric line (e.g. centered 6-digit code block in HTML email) */
+  for (const re of [/^\s*(\d{6,8})\s*$/gm, /^\s*(\d{4,5})\s*$/gm]) {
+    for (const m of cleaned.matchAll(re)) {
+      const hit = acceptCandidate(m[1]);
+      if (hit) return hit;
+    }
+  }
+
+  /* 3. Bare 6-digit code inside a code-context email */
+  for (const m of cleaned.matchAll(/\b(\d{6})\b/g)) {
+    const hit = acceptCandidate(m[1]);
+    if (hit) return hit;
+  }
+
+  return '';
+}
+
+async function clickNewestOtpSubjectRow(page) {
+  const frames = getNonAdMailFrames(page);
+  const hit = await raceFramesFirstTruthy(frames, async (frame) => {
+    const fUrl = safePageUrl(frame);
+    if (fUrl && !/^(?:about:|blob:)/i.test(fUrl) && !/mail\.com/i.test(fUrl)) return null;
+
+    const pt = await evalFrameFast(
+      frame,
+      ({ rowReSrc, linkWelcomeSrc }) => {
+        const rowRe = new RegExp(rowReSrc, 'i');
+        const linkWelcomeRe = new RegExp(linkWelcomeSrc, 'i');
+        const adRe =
+          /(?:^|[^a-z0-9])(?:ads?|adslot|ad-slot|adcontainer|ad-container|list-mail-ad|mail-ad|adsby|adition|banner|sponsor|promoted|advertisement|skyscraper)(?:[^a-z0-9]|$)/i;
+        const parentAcrossShadow = (node) => {
+          if (!node) return null;
+          if (node.parentElement) return node.parentElement;
+          const root = node.getRootNode?.();
+          return root && root.host instanceof HTMLElement ? root.host : null;
+        };
+        const isAdNode = (node) => {
+          let cur = node;
+          let depth = 0;
+          while (cur && depth < 14) {
+            depth += 1;
+            if (cur instanceof HTMLElement) {
+              if (cur.tagName === 'IFRAME' || cur.tagName === 'INS') return true;
+              const meta = `${cur.id || ''} ${typeof cur.className === 'string' ? cur.className : ''} ${cur.getAttribute('aria-label') || ''}`;
+              if (adRe.test(meta)) return true;
+            }
+            cur = parentAcrossShadow(cur);
+          }
+          return false;
+        };
+
+        const hits = [];
+        const visit = (root) => {
+          const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const el of nodes) {
+            if (!(el instanceof HTMLElement)) continue;
+            if (el.shadowRoot) visit(el.shadowRoot);
+            if (isAdNode(el)) continue;
+            const label = `${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`;
+            const own = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!own && !label) continue;
+            const combined = `${label} ${own}`.trim();
+            if (combined.length <= 260 && rowRe.test(combined)) {
+              const rect = el.getBoundingClientRect();
+              if (rect.width > 12 && rect.height >= 8 && rect.height <= 155) {
+                hits.push({ el, combined });
+              }
+            }
+          }
+        };
+        visit(document);
+
+        const findRow = (el) => {
+          let cur = el;
+          let best = null;
+          while (cur && cur !== document.body && cur !== document.documentElement) {
+            if (isAdNode(cur)) return null;
+            const r = cur.getBoundingClientRect();
+            if (r.height > 165) break;
+            if (
+              r.height >= 24 &&
+              r.width >= 110 &&
+              (cur.matches?.(
+                'li, tr, [role="listitem"], [role="row"], [role="option"], [class*="item" i], [class*="row" i], [tabindex]'
+              ) ||
+                getComputedStyle(cur).cursor === 'pointer')
+            ) {
+              best = cur;
+            }
+            cur = parentAcrossShadow(cur);
+          }
+          return best;
+        };
+
+        const scored = hits
+          .map(({ el, combined }) => {
+            const row = findRow(el);
+            const rowText = ((row || el).innerText || combined || '').replace(/\s+/g, ' ').trim();
+            const box = (row || el).getBoundingClientRect();
+            const isLinkOnlyWelcome =
+              linkWelcomeRe.test(rowText) && !/\b(?:code|passcode|otp|device|verify\s+it\s+is\s+you)\b/i.test(rowText);
+            return {
+              el,
+              row,
+              rowText,
+              isLinkOnlyWelcome,
+              top: box.top,
+              area: box.width * box.height,
+              visible: box.width > 16 && box.height >= 10 && box.height <= 165,
+            };
+          })
+          .filter((x) => x.visible && !x.isLinkOnlyWelcome);
+
+        scored.sort((a, b) => {
+          const aRow = a.row ? 0 : 1;
+          const bRow = b.row ? 0 : 1;
+          if (aRow !== bRow) return aRow - bRow;
+          if (Math.abs(a.top - b.top) > 10) return a.top - b.top;
+          return a.area - b.area;
+        });
+
+        const best = scored[0];
+        if (!best) return null;
+        const anchor = best.row || best.el;
+        anchor.scrollIntoView?.({ block: 'nearest' });
+        const r = anchor.getBoundingClientRect();
+        const clientX = r.left + Math.min(Math.max(58, r.width * 0.42), 210);
+        const clientY = r.top + r.height * 0.5;
+        const targets = [best.el, best.row].filter(Boolean);
+        for (const el of targets) {
+          const evtInit = {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            view: window,
+            clientX,
+            clientY,
+            button: 0,
+          };
+          if (typeof PointerEvent === 'function') {
+            el.dispatchEvent(new PointerEvent('pointerdown', evtInit));
+            el.dispatchEvent(new PointerEvent('pointerup', evtInit));
+          }
+          el.dispatchEvent(new MouseEvent('mousedown', evtInit));
+          el.dispatchEvent(new MouseEvent('mouseup', evtInit));
+          el.dispatchEvent(new MouseEvent('click', evtInit));
+        }
+        return { relX: clientX, relY: clientY };
+      },
+      { rowReSrc: OTP_EMAIL_ROW_RE.source, linkWelcomeSrc: LINK_ONLY_WELCOME_SUBJECT_RE.source },
+      1300
+    );
+    return pt ? { frame, ...pt } : null;
+  });
+
+  if (!hit) return false;
+  const pagePt = await framePointToPagePoint(page, hit.frame, hit.relX, hit.relY);
+  if (pagePt) {
+    await page.mouse.click(pagePt.x, pagePt.y, { delay: 45 }).catch(() => {});
+  }
+  return true;
+}
+
+async function readOtpFromOpenMailFrames(page, excludeCodes) {
+  /* Check nested reading-pane iframes and main mail frames in parallel, completely ignoring hanging ad iframes */
+  const allNonAd = getNonAdMailFrames(page);
+  const childFrames = allNonAd.filter((f) => f !== page.mainFrame());
+  const orderedFrames = [...childFrames, page.mainFrame()].filter(Boolean);
+
+  const texts = await Promise.all(
+    orderedFrames.map((frame) =>
+      evalFrameFast(
+        frame,
+        () => {
+          const parts = [document.body?.innerText || ''];
+          const collectShadow = (root) => {
+            const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+            for (const host of all) {
+              if (host.shadowRoot) {
+                parts.push(host.shadowRoot.textContent || '');
+                collectShadow(host.shadowRoot);
+              }
+            }
+          };
+          collectShadow(document);
+          return parts.join('\n').trim();
+        },
+        undefined,
+        1100
+      )
+    )
+  );
+
+  for (const text of texts) {
+    if (!text) continue;
+    const code = extractCreditStrongOtpFromText(text, excludeCodes);
+    if (code) return code;
+  }
+  return '';
+}
+
+/**
+ * Opens/reuses mail.com in a sibling tab, reads the newly sent Credit Strong device-verification OTP code,
+ * closes the temporary mail.com tab, and brings the Credit Strong tab back into focus.
+ */
+export async function fetchCreditStrongOtpFromMailCom(
+  context,
+  { email, password, creditPage = null, excludeCodes = new Set(), onLog = null, shouldStop = null } = {}
+) {
+  const log = (line) => {
+    if (typeof onLog === 'function') onLog(line);
+    else console.log(line);
+  };
+  const existingInbox = await findInboxPage(context, null);
+  const createdTempTab = !existingInbox;
+  const mailTab = existingInbox || (await context.newPage());
+  await activateTabIfHidden(mailTab);
+
+  try {
+    let inbox = existingInbox;
+    if (inbox) {
+      const ok = await ensureHealthyInboxPage(inbox, shouldStop, log);
+      if (!ok) inbox = null;
+    }
+    if (!inbox) {
+      log(`Opening mail.com to read Credit Strong verification code for ${email}…`);
+      inbox = await signIn(mailTab, email, password, shouldStop, log, { forceReload: false });
+    } else {
+      log(`Using open mail.com inbox to read Credit Strong verification code…`);
+      await refreshMailInbox(inbox).catch(() => {});
+    }
+
+    await activateTabIfHidden(inbox);
+    const deadline = Date.now() + 85_000;
+    let passes = 0;
+
+    while (Date.now() < deadline) {
+      checkStop(shouldStop);
+      inbox = (await findInboxPage(context, inbox)) || inbox;
+
+      /* Quick check in case the code is already visible in an open reading pane or subject preview */
+      const immediateCode = await readOtpFromOpenMailFrames(inbox, excludeCodes);
+      if (immediateCode) {
+        log(`Read Credit Strong verification code from mail.com (${immediateCode.length} digits).`);
+        return immediateCode;
+      }
+
+      if (passes > 0) {
+        await refreshMailInbox(inbox).catch(() => {});
+      }
+      passes += 1;
+
+      const clicked = await clickNewestOtpSubjectRow(inbox);
+      if (clicked) {
+        /* Wait patiently up to 16s for the right reading pane to load the email body without reloading the page */
+        const paneDeadline = Date.now() + 16_000;
+        let retriedRowClick = false;
+        while (Date.now() < paneDeadline) {
+          checkStop(shouldStop);
+          const code = await readOtpFromOpenMailFrames(inbox, excludeCodes);
+          if (code) {
+            log(`Read Credit Strong verification code from mail.com (${code.length} digits).`);
+            return code;
+          }
+          if (!retriedRowClick && (await noEmailSelectedVisible(inbox))) {
+            retriedRowClick = true;
+            await clickNewestOtpSubjectRow(inbox);
+          }
+          await sleepWithStop(500, shouldStop);
+        }
+      }
+
+      await sleepWithStop(2800, shouldStop);
+    }
+
+    log('Timed out waiting for the Credit Strong verification code email in mail.com.');
+    return '';
+  } finally {
+    if (createdTempTab && mailTab && mailTab !== creditPage) {
+      await mailTab.close().catch(() => {});
+    }
+    if (creditPage) {
+      await activateTabIfHidden(creditPage).catch(() => {});
+    }
   }
 }
