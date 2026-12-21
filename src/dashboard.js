@@ -40,6 +40,9 @@ import {
   extractReferralUrl,
   findCardNumberForAccount,
   formatSuccessCountdownText,
+  inferSheetCategory,
+  resolveCardsSheetId,
+  setActiveCardsSheet,
   SUCCESS_SHEET_ID,
   CARDS_SHEET_ID,
 } from './sheetstore.js';
@@ -252,7 +255,22 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
       }
     }
     if (url.pathname === '/api/sheets/create' && req.method === 'POST') {
-      return json(res, 200, createSheet(await readBody(req)));
+      const body = await readBody(req);
+      if (job && String(body?.category || '').toLowerCase() === 'cards') {
+        return json(res, 409, { error: 'Stop active workers before switching to a new Payment Cards sheet.' });
+      }
+      return json(res, 200, createSheet(body));
+    }
+    if (url.pathname === '/api/sheets/activate-cards' && req.method === 'POST') {
+      if (job) {
+        return json(res, 409, { error: 'Stop active workers before switching the active Payment Cards sheet.' });
+      }
+      const body = await readBody(req);
+      try {
+        return json(res, 200, setActiveCardsSheet(body.id));
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
     }
     if (url.pathname === '/api/sheets/save' && req.method === 'POST') {
       const body = await readBody(req);
@@ -274,9 +292,18 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
       const dataPath = resolveDataPath('testdata', `${site}.json`);
       if (!fs.existsSync(flowPath)) return json(res, 400, { error: `Missing flow: flows/${site}.flow.json — click Build flow first` });
       const startIndex = Number(opts.rowIndex) || 0;
-      if (!opts.sheetId || opts.sheetId === SUCCESS_SHEET_ID || opts.sheetId === CARDS_SHEET_ID) {
+      const targetSheet = opts.sheetId
+        ? (() => {
+            try {
+              return getSheet(opts.sheetId);
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+      if (!targetSheet || inferSheetCategory(targetSheet, opts.sheetId) !== 'accounts') {
         return json(res, 400, {
-          error: 'Select an accounts sheet and row first (Dry run / Submit always use a sheet row and the browser you picked).',
+          error: 'Select an accounts signup sheet and row first (Payment Cards and Successful Accounts sheets cannot be run as signup targets).',
         });
       }
       if (!findRecoverableRow(opts.sheetId, [], startIndex) && !findRunnableRow(opts.sheetId, startIndex)) {

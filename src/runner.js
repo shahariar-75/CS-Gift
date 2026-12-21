@@ -26,6 +26,7 @@ import { mailboxCredentials, parseEmailWithPassword, pollForVerification } from 
 import { isCreditStrongEmailGateOnPage, isMailComAddress, nudgeVerificationSend, verifyCreditStrongEmail } from './mailcom.js';
 import {
   completeApprovedCheckout,
+  detectTroubleVerifyingRejection,
   dismissWelcome,
   ensureCreditStrongSignedIn,
   isCreditStrongLoginOrExpired,
@@ -1240,7 +1241,12 @@ export async function run({
           !(await isCreditStrongLoginOrExpired(applicationPage)) &&
           /apply\.creditstrong\.com/i.test(applicationPage.url() || '');
 
-        if (onCreditStrong && (await isCreditStrongEmailGateOnPage(applicationPage))) {
+        /* If Credit Strong immediately showed /Rloc/TroubleVerifyingInfo after login on this resumed account, skip mail.com and proceed straight to close & mark not approved */
+        const immediateTroubleHit = onCreditStrong ? await detectTroubleVerifyingRejection(applicationPage) : null;
+        if (immediateTroubleHit) {
+          mailVerified = true;
+          page = applicationPage;
+        } else if (onCreditStrong && (await isCreditStrongEmailGateOnPage(applicationPage))) {
           mailVerified = await handleCreditStrongVerifyPopup(applicationPage);
           if (mailVerified) {
             page = applicationPage;
@@ -1386,6 +1392,18 @@ export async function run({
           paymentNote = formatPaidOutcome(payment);
           summary.outcomeLabel = summary.ficoScore ? `${paymentNote} FICO ${summary.ficoScore}.` : paymentNote;
           keepProfile = true;
+        } else if (payment.result === 'not-approved') {
+          summary.outcome = 'failure';
+          summary.outcomeLabel = payment.note || 'Trouble verifying info. Account marked as not approved.';
+          keepProfile = false;
+          exhaustRemoveProfile = true;
+          if (sheetContext) {
+            setRow(sheetContext.sheetId, sheetContext.rowIndex, {
+              status: 'not approved',
+              paymentStatus: '',
+              ixProfileId: '',
+            });
+          }
         } else if (payment.result === 'needs-verify') {
           summary.outcome = 'needs-verify';
           summary.outcomeLabel = payment.note || 'Approved. Email not verified yet.';
@@ -1449,9 +1467,11 @@ export async function run({
         const doneLine =
           payment?.result === 'paid'
             ? `${paymentNote} Closing window and keeping ${browserName} profile.`
-            : exhaustRemoveProfile
-              ? `All card trials completed and failed. Closing and removing ${browserName} profile.`
-              : `Closing window and keeping ${browserName} profile saved for remaining steps.`;
+            : payment?.result === 'not-approved'
+              ? `${paymentNote} Closing and removing ${browserName} profile.`
+              : exhaustRemoveProfile
+                ? `All card trials completed and failed. Closing and removing ${browserName} profile.`
+                : `Closing window and keeping ${browserName} profile saved for remaining steps.`;
         console.log(doneLine);
         onLog?.(doneLine);
       } else {

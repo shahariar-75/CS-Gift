@@ -366,6 +366,56 @@ async function pageText(page) {
   return page.locator('body').innerText({ timeout: 1500 }).catch(() => '');
 }
 
+/**
+ * Detects Credit Strong's post-login / resumed-application rejection screens
+ * (e.g. /Rloc/TroubleVerifyingInfo — "We're having trouble verifying your Info",
+ * /Rloc/TroubleVerifyingIdentity, /Rloc/VerificationFailed) that can appear even on
+ * accounts that were previously approved.
+ */
+export async function detectTroubleVerifyingRejection(page, cachedText = null) {
+  if (!page) return null;
+  let url = '';
+  try {
+    url = page.url() || '';
+  } catch {
+    return null;
+  }
+  if (/\/Rloc\/TroubleVerifyingInfo(\/|$|\?|#)/i.test(url)) {
+    return { label: 'Trouble verifying info', url };
+  }
+  if (/\/Rloc\/TroubleVerifying\w*(\/|$|\?|#)/i.test(url)) {
+    return { label: 'Trouble verifying identity', url };
+  }
+  if (/\/Rloc\/VerificationFailed(\/|$|\?|#)/i.test(url)) {
+    return { label: 'Identity verification failed', url };
+  }
+  if (/apply\.creditstrong\.com/i.test(url)) {
+    const raw = cachedText !== null ? cachedText : await pageText(page);
+    const norm = String(raw || '').toLowerCase().replace(/[\u2018\u2019\u02bc`]/g, "'");
+    if (norm.includes('having trouble verifying your info') || norm.includes('trouble verifying your info')) {
+      return { label: 'Trouble verifying info', url };
+    }
+    if (
+      norm.includes('having trouble verifying your identity') ||
+      norm.includes('trouble verifying your identity') ||
+      norm.includes('unable to verify your identity')
+    ) {
+      return { label: 'Trouble verifying identity', url };
+    }
+  }
+  return null;
+}
+
+async function throwIfTroubleVerifyingRejection(page, cachedText = null) {
+  const hit = await detectTroubleVerifyingRejection(page, cachedText);
+  if (!hit) return;
+  const err = new Error(`${hit.label} (${hit.url || 'Credit Strong'})`);
+  err.code = 'NOT_APPROVED_REJECTION';
+  err.rejectionLabel = hit.label;
+  err.pageUrl = hit.url;
+  throw err;
+}
+
 async function continueFromHomeToApplication(
   page,
   { email = '', password = '', shouldStop = null, log = null, onVerifyEmailGate = null } = {}
@@ -428,12 +478,14 @@ async function continueFromHomeToApplication(
     await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
   }
   await waitForBlockUiClear(page, 10000, shouldStop);
+  await throwIfTroubleVerifyingRejection(page);
   await dismissWelcome(page, log);
   if (onVerifyEmailGate && (await isVerifyEmailPopupOnPage(page))) {
     const ok = await onVerifyEmailGate(page);
     if (!ok) return false;
     await dismissWelcome(page, log);
   }
+  await throwIfTroubleVerifyingRejection(page);
   return !/\/Consumer\/home/i.test(page.url() || '');
 }
 
@@ -448,6 +500,7 @@ async function selectRevolvPlan(page, shouldStop, log = null, auth = null) {
       await ensureCreditStrongSignedIn(page, { email: auth.email, password: auth.password, shouldStop, log });
     }
     await waitForBlockUiClear(page, 8000, shouldStop);
+    await throwIfTroubleVerifyingRejection(page);
     await dismissWelcome(page, log);
     if (auth?.onVerifyEmailGate && verifyChecks < 2 && (await isVerifyEmailPopupOnPage(page))) {
       verifyChecks++;
@@ -485,9 +538,11 @@ async function selectRevolvPlan(page, shouldStop, log = null, auth = null) {
         await ensureCreditStrongSignedIn(page, { email: auth.email, password: auth.password, shouldStop, log });
       }
       await dismissWelcome(page, log);
+      await throwIfTroubleVerifyingRejection(page);
       if (!/SelectProduct/i.test(page.url())) {
         await waitForBlockUiClear(page, 8000, shouldStop);
         await sleep(rand(600, 1200));
+        await throwIfTroubleVerifyingRejection(page);
         await dismissWelcome(page, log);
         if (/\/Consumer\/home/i.test(page.url()) && !(await isPaidPlanActiveOnHome(page)) && !(await feeChangeNeeded(page, shouldStop))) {
           await continueFromHomeToApplication(page, { ...(auth || {}), shouldStop, log });
@@ -729,6 +784,7 @@ async function tryInlineCheckoutCardChange(page, shouldStop = null, log = null) 
   for (let attempt = 0; attempt < 3; attempt++) {
     if (shouldStop) checkStop(shouldStop);
     await waitForBlockUiClear(page, 8000, shouldStop);
+    await throwIfTroubleVerifyingRejection(page);
     await dismissWelcome(page, log);
     if (await confirmPaymentChangeWarningModal(page, shouldStop, log)) {
       if (await waitStableDebitFormInputs(page, shouldStop)) return true;
@@ -791,6 +847,7 @@ async function selectAnnual99(page, shouldStop, log = null, auth = null) {
       await ensureCreditStrongSignedIn(page, { email: auth.email, password: auth.password, shouldStop, log });
     }
     await waitForBlockUiClear(page, 8000, shouldStop);
+    await throwIfTroubleVerifyingRejection(page);
     await dismissWelcome(page, log);
     if (auth?.onVerifyEmailGate && verifyChecks < 2 && (await isVerifyEmailPopupOnPage(page))) {
       verifyChecks++;
@@ -4019,6 +4076,7 @@ async function payReplacementCard(
           { exhaustedTrials: true, trialsRemaining: 0, planDisabled: true }
         );
       }
+      await throwIfTroubleVerifyingRejection(page);
       if (!formKind) {
         const remaining = Math.max(1, limit - localTries);
         return notPaid('Payment card replacement form did not open. Keeping profile saved for remaining card trials.', {
@@ -4504,12 +4562,19 @@ export async function openAuthenticatedCreditStrongPage(
     }
   })();
 
-  if (!/apply\.creditstrong\.com/i.test(curUrl) || (!curUrl.toLowerCase().includes(wantPath.toLowerCase()) && !/\/login/i.test(curUrl))) {
+  if (await detectTroubleVerifyingRejection(page)) return true;
+
+  if (
+    !/apply\.creditstrong\.com/i.test(curUrl) ||
+    (!curUrl.toLowerCase().includes(wantPath.toLowerCase()) && !/\/login/i.test(curUrl))
+  ) {
     await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
   }
 
   while (Date.now() < deadline) {
     if (shouldStop) checkStop(shouldStop);
+
+    if (await detectTroubleVerifyingRejection(page)) return true;
 
     if (await isBlockUiActive(page)) {
       await sleep(350);
@@ -4520,11 +4585,13 @@ export async function openAuthenticatedCreditStrongPage(
       loginAttempts++;
       const signedIn = await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
       if (signedIn) {
+        if (await detectTroubleVerifyingRejection(page)) return true;
         if (!page.url().toLowerCase().includes(wantPath.toLowerCase()) && !/\/Consumer\//i.test(page.url())) {
           await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
         }
         await waitForBlockUiClear(page, 12000, shouldStop);
         await sleep(1000);
+        if (await detectTroubleVerifyingRejection(page)) return true;
       }
       continue;
     }
@@ -4595,6 +4662,8 @@ async function settleApprovedEntryScreen(
   page,
   { email, password, shouldStop, log, onConsumerHomeSeen = null, onVerifyEmailGate = null }
 ) {
+  await throwIfTroubleVerifyingRejection(page);
+
   /* If reopening a saved profile on about:blank, /login, or cold-booting /Consumer/*, wait for Angular boot + login if expired */
   if (!/\/Rloc\/(SelectProduct|checkout)/i.test(page.url() || '')) {
     const startTarget = /\/my-profile\/payment-method|accounts\/savings/i.test(page.url() || '')
@@ -4629,6 +4698,7 @@ async function settleApprovedEntryScreen(
     }
     const url = page.url();
     const text = await pageText(page);
+    await throwIfTroubleVerifyingRejection(page, text);
     if (/\/Consumer\/home/i.test(url)) {
       await onConsumerHomeSeen?.();
     }
@@ -4748,9 +4818,11 @@ async function settleApprovedEntryScreen(
       await sleep(1500);
       await ensureCreditStrongSignedIn(page, { email, password, shouldStop, log });
       await waitForBlockUiClear(page, 8000, shouldStop);
+      await throwIfTroubleVerifyingRejection(page);
       await dismissWelcome(page, log);
     }
   }
+  await throwIfTroubleVerifyingRejection(page);
   return { planDisabled: false };
 }
 
@@ -4936,6 +5008,7 @@ export async function completeApprovedCheckout(
     }
 
     const entryText = await pageText(page);
+    await throwIfTroubleVerifyingRejection(page, entryText);
     if (/accounts\/savings/i.test(page.url()) || (await isPaidPlanActiveOnHome(page, entryText)) || feePaidSuccessText(entryText)) {
       log('Activation fee is already paid on this account. Completing the savings plan and referral steps.');
       return await completePaidAccount(page, shouldStop, log, { referredBy, email, name, getNetworkFico });
@@ -4972,6 +5045,7 @@ export async function completeApprovedCheckout(
         return await runFailedPaymentRetries(0);
       }
       const text = await pageText(page);
+      await throwIfTroubleVerifyingRejection(page, text);
       if ((await isPaidPlanActiveOnHome(page, text)) || /accounts\/savings/i.test(page.url())) {
         return await completePaidAccount(page, shouldStop, log, { referredBy, email, name, getNetworkFico });
       }
@@ -5433,9 +5507,30 @@ export async function completeApprovedCheckout(
 
   try {
     const flowOutcome = await runCheckoutFlow();
+    if (flowOutcome?.result === 'not-approved') {
+      return { ...flowOutcome, ficoScore: flowOutcome.ficoScore || capturedFico || '' };
+    }
     return await ensureApprovedFicoBeforeExit(flowOutcome);
   } catch (err) {
     if (err.code === 'STOPPED' || shouldStop?.()) throw err.code === 'STOPPED' ? err : stoppedError();
+    const rejectionHit =
+      err?.code === 'NOT_APPROVED_REJECTION'
+        ? { label: err.rejectionLabel || 'Trouble verifying info', url: err.pageUrl || '' }
+        : await detectTroubleVerifyingRejection(page);
+    if (rejectionHit) {
+      log(
+        `Credit Strong showed "${rejectionHit.label}" on this account. Marking as not approved and closing & removing browser profile.`
+      );
+      return {
+        result: 'not-approved',
+        leaveOpen: false,
+        exhaustedTrials: true,
+        trialsRemaining: 0,
+        deleteProfile: true,
+        ficoScore: capturedFico || '',
+        note: `${rejectionHit.label}. Account marked as not approved.`,
+      };
+    }
     log(err.message || 'Payment step did not finish. Keeping profile saved to retry remaining trials.');
     return await ensureApprovedFicoBeforeExit({
       result: 'error',

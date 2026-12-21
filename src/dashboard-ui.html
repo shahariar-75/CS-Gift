@@ -553,6 +553,134 @@
       color: var(--ink-500);
       margin: 0;
     }
+
+    /* New Sheet Category Selector Modal */
+    #csNewSheetModalBackdrop .cs-modal-card {
+      max-width: 472px;
+    }
+    .cs-sheet-cat-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-top: 6px;
+    }
+    .cs-sheet-cat-btn {
+      appearance: none;
+      text-align: left;
+      padding: 11px 12px;
+      border-radius: 12px;
+      border: 1.5px solid var(--rule-mid);
+      background: rgba(238, 230, 214, 0.44);
+      color: var(--ink-900);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.75) inset;
+      transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease, transform 130ms ease;
+    }
+    .cs-sheet-cat-btn:hover {
+      border-color: var(--rule-strong);
+      background: rgba(244, 237, 224, 0.8);
+    }
+    .cs-sheet-cat-btn.is-selected {
+      border-color: var(--forest);
+      background: linear-gradient(180deg, rgba(29, 91, 67, 0.09) 0%, rgba(29, 91, 67, 0.04) 100%);
+      box-shadow: 0 0 0 2px rgba(29, 91, 67, 0.12), 0 1px 0 rgba(255, 255, 255, 0.8) inset;
+    }
+    .cs-sheet-cat-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .cs-sheet-cat-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: var(--folio-solid);
+      border: 1px solid var(--rule-soft);
+      color: var(--ink-700);
+    }
+    .cs-sheet-cat-btn.is-selected .cs-sheet-cat-icon {
+      background: var(--forest-soft);
+      border-color: var(--forest-border);
+      color: var(--forest);
+    }
+    .cs-sheet-cat-icon svg {
+      width: 15px;
+      height: 15px;
+    }
+    .cs-sheet-cat-check {
+      width: 17px;
+      height: 17px;
+      border-radius: 999px;
+      border: 1.5px solid var(--rule-strong);
+      display: grid;
+      place-items: center;
+      color: transparent;
+      background: var(--folio-solid);
+      transition: all 140ms ease;
+    }
+    .cs-sheet-cat-btn.is-selected .cs-sheet-cat-check {
+      background: var(--forest);
+      border-color: var(--forest);
+      color: #FCF9F2;
+    }
+    .cs-sheet-cat-title {
+      font: 700 0.86rem/1.25 var(--font-ui);
+      color: var(--ink-900);
+      margin-top: 2px;
+    }
+    .cs-sheet-cat-sub {
+      font: 400 0.72rem/1.35 var(--font-ui);
+      color: var(--ink-500);
+    }
+    .cs-sheet-cols-preview {
+      margin-top: 11px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--paper-well);
+      border: 1px dashed var(--rule-mid);
+      font: 500 0.71rem/1.45 var(--font-mono);
+      color: var(--ink-700);
+    }
+    .cs-sheet-cols-preview strong {
+      font-family: var(--font-ui);
+      color: var(--ink-900);
+      font-weight: 600;
+    }
+    .guide-card-active-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--forest-soft);
+      border: 1px solid var(--forest-border);
+      color: var(--forest);
+      font: 600 0.72rem/1.25 var(--font-ui);
+    }
+    .guide-card-activate-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2.5px 9px;
+      border-radius: 999px;
+      background: var(--brass-soft);
+      border: 1px solid var(--brass-border);
+      color: var(--brass);
+      font: 600 0.72rem/1.25 var(--font-ui);
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .guide-card-activate-btn:hover {
+      background: var(--forest);
+      border-color: var(--forest);
+      color: #FCF9F2;
+    }
     .cs-eye-btn {
       position: absolute;
       right: 6px;
@@ -4295,6 +4423,88 @@
     </div>
   </div>
 
+  <!-- CREATE NEW SHEET MODAL WITH CATEGORY SELECTOR (ACCOUNTS VS PAYMENT CARDS) -->
+  <div class="cs-modal-backdrop" id="csNewSheetModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="csNewSheetModalTitle" hidden>
+    <div class="cs-modal-card">
+      <div class="cs-modal-head">
+        <div class="cs-modal-title-wrap">
+          <span class="cs-modal-emblem forest" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="12" y1="11" x2="12" y2="17" />
+              <line x1="9" y1="14" x2="15" y2="14" />
+            </svg>
+          </span>
+          <h3 class="cs-modal-title" id="csNewSheetModalTitle">Create New Sheet</h3>
+        </div>
+        <button type="button" class="cs-modal-close" id="csNewSheetCloseBtn" aria-label="Close create sheet dialog">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </div>
+
+      <p class="cs-modal-msg">Choose the sheet category so default headers and bot behavior match automatically.</p>
+
+      <div class="cs-modal-field" style="margin-top:8px">
+        <label>Sheet category</label>
+        <div class="cs-sheet-cat-grid" role="radiogroup" aria-label="Sheet category">
+          <button type="button" class="cs-sheet-cat-btn is-selected" id="btnCatAccounts" data-sheet-cat="accounts" role="radio" aria-checked="true">
+            <div class="cs-sheet-cat-top">
+              <span class="cs-sheet-cat-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                </svg>
+              </span>
+              <span class="cs-sheet-cat-check" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              </span>
+            </div>
+            <span class="cs-sheet-cat-title">Accounts</span>
+            <span class="cs-sheet-cat-sub">Person &amp; email rows for Credit Strong signups</span>
+          </button>
+
+          <button type="button" class="cs-sheet-cat-btn" id="btnCatCards" data-sheet-cat="cards" role="radio" aria-checked="false">
+            <div class="cs-sheet-cat-top">
+              <span class="cs-sheet-cat-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2" y="5" width="20" height="14" rx="2" />
+                  <line x1="2" y1="10" x2="22" y2="10" />
+                </svg>
+              </span>
+              <span class="cs-sheet-cat-check" aria-hidden="true">
+                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              </span>
+            </div>
+            <span class="cs-sheet-cat-title">Payment Cards</span>
+            <span class="cs-sheet-cat-sub">Debit card pool used automatically by the bot</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="cs-modal-field" style="margin-top:12px">
+        <label for="inpNewSheetName">Sheet name</label>
+        <input type="text" id="inpNewSheetName" autocomplete="off" value="New signups" />
+      </div>
+
+      <div class="cs-sheet-cols-preview" id="newSheetColsPreview"></div>
+
+      <div class="cs-modal-actions">
+        <button type="button" class="btn secondary" id="csNewSheetCancelBtn">Cancel</button>
+        <button type="button" class="btn primary" id="csNewSheetCreateBtn">Create Sheet</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/vendor/jsuites.js"></script>
   <script src="/vendor/jspreadsheet.js"></script>
   <script>
@@ -4982,17 +5192,73 @@
       if (msg) el.classList.add('flash');
     }
 
+    function inferSheetCategoryUi(sheet) {
+      if (!sheet) return 'accounts';
+      const id = String(sheet.id || '').trim();
+      if (id === 'successful-accounts' || sheet.category === 'successful') return 'successful';
+      if (sheet.category === 'cards') return 'cards';
+      if (sheet.category === 'accounts' && id !== 'payment-cards') return 'accounts';
+      if (id === 'payment-cards') return 'cards';
+      const cols = Array.isArray(sheet.columns) ? sheet.columns : [];
+      if (cols.includes('cardNumber') && !cols.includes('ssn') && !cols.includes('firstName')) return 'cards';
+      return 'accounts';
+    }
+
+    function isCardSheetUi(sheet) {
+      return inferSheetCategoryUi(sheet) === 'cards';
+    }
+
+    function getActiveCardsSheetFromList(sheets) {
+      const list = Array.isArray(sheets) ? sheets.filter((s) => isCardSheetUi(s)) : [];
+      if (!list.length) return null;
+      return (
+        list.find((s) => s.activeCardSheet === true) ||
+        list.find((s) => s.id === 'payment-cards') ||
+        list[0]
+      );
+    }
+
+    function getActiveCardsSheetFromCache() {
+      const all = [...cachedSheetsMap.values()];
+      return getActiveCardsSheetFromList(all);
+    }
+
+    async function activateCardSheetForBot(sheetId) {
+      if (!sheetId) return;
+      try {
+        await api('/api/sheets/activate-cards', { method: 'POST', body: JSON.stringify({ id: sheetId }) });
+        knownSheets = '';
+        await refresh();
+        await loadSheet(sheetId);
+        await refreshAllStatsSheets(true);
+        showBriefSavedPill('Active card sheet updated', 1400);
+      } catch (e) {
+        await uiAlert(e.message || 'Could not switch active card sheet.', 'Card Sheet');
+      }
+    }
+
     function updateFormatGuideForSheet(sheet) {
       const box = $('formatGuideBox');
       if (!box || !sheet) return;
-      if (sheet.id === 'payment-cards') {
+      if (isCardSheetUi(sheet)) {
+        const statusSheets = (latestStatusPayload && latestStatusPayload.sheets) || [...cachedSheetsMap.values()];
+        const activeCardMeta = getActiveCardsSheetFromList(statusSheets);
+        const isActiveCard = !activeCardMeta || activeCardMeta.id === sheet.id || sheet.activeCardSheet === true;
+        const activeBadgeHtml = isActiveCard
+          ? `<span class="guide-card-active-pill">✓ Active card sheet (used by bot)</span>`
+          : `<button type="button" class="guide-card-activate-btn" id="btnMakeActiveCardSheet">Use This Sheet for Bot Cards</button>`;
         box.innerHTML = `
           <span class="guide-lead">Card guide:</span>
+          ${activeBadgeHtml}
           <span class="guide-chip"><strong>3-col paste</strong> <code>5103970000903533  03/27  167</code> auto-splits month &amp; year</span>
           <span class="guide-chip"><strong>Green rows</strong> card worked at least once (all remarks kept in <code>+N ▾</code> dropdown)</span>
           <span class="guide-chip"><strong>status</strong> current status on top · <code>works</code> = reusable</span>
         `;
-      } else if (sheet.id === 'successful-accounts') {
+        const actBtn = document.getElementById('btnMakeActiveCardSheet');
+        if (actBtn) {
+          actBtn.onclick = () => activateCardSheetForBot(sheet.id);
+        }
+      } else if (inferSheetCategoryUi(sheet) === 'successful') {
         box.innerHTML = `
           <span class="guide-lead">Paid ledger:</span>
           <span class="guide-chip"><strong>countdown</strong> 5-day backward timer → turns green <code>✓ Ready</code> when done</span>
@@ -5172,7 +5438,7 @@
     }
 
     function isPaymentCardsSheetActive(instance) {
-      if (currentSheet && currentSheet.id === 'payment-cards') return true;
+      if (currentSheet && isCardSheetUi(currentSheet)) return true;
       const cols = getActiveGridHeaders(instance);
       return cols.includes('cardNumber') && cols.includes('month') && cols.includes('year');
     }
@@ -5700,9 +5966,10 @@
       const curTone = cardStatusToneUi(curStatus);
       const curUser = users[0] && users[0] !== '—' ? users[0] : '';
 
+      const activePc = getActiveCardsSheetFromCache();
       const pcTimingMap =
-        (currentSheet && currentSheet.id === 'payment-cards' && currentSheet.cardTiming) ||
-        (cachedSheetsMap.get('payment-cards') && cachedSheetsMap.get('payment-cards').cardTiming) ||
+        (currentSheet && isCardSheetUi(currentSheet) && currentSheet.cardTiming) ||
+        (activePc && activePc.cardTiming) ||
         {};
       const retryUi = analyzeCardRetryStateUi(rowData[statusCol], rawCard ? pcTimingMap[rawCard] : null, Date.now());
       let retryBadgeText = '';
@@ -6369,7 +6636,9 @@
     }
 
     function fillSheetPick(sheets, serverTargetId = '') {
-      const key = JSON.stringify(sheets.map((s) => `${s.id}:${s.name}:${s.rowCount}`));
+      const key = JSON.stringify(
+        sheets.map((s) => `${s.id}:${s.name}:${s.rowCount}:${s.category || ''}:${s.activeCardSheet ? 1 : 0}`)
+      );
       if (key === knownSheets && $('sheetPick').options.length) {
         syncActiveSheetTab($('sheetPick').value);
         return;
@@ -6378,8 +6647,13 @@
       const prevSheetView = $('sheetPick').value;
       const prevDashTarget = $('dashSheetPick').value;
 
-      const allHtml = sheets.map((s) => `<option value="${s.id}">${s.name} (${s.rowCount} rows)</option>`).join('');
-      const signupOnly = sheets.filter((s) => s.id !== 'payment-cards' && s.id !== 'successful-accounts');
+      const allHtml = sheets
+        .map((s) => {
+          const catTag = isCardSheetUi(s) ? (s.activeCardSheet ? ' · Cards ✓' : ' · Cards') : '';
+          return `<option value="${s.id}">${s.name}${catTag} (${s.rowCount} rows)</option>`;
+        })
+        .join('');
+      const signupOnly = sheets.filter((s) => inferSheetCategoryUi(s) === 'accounts');
       const dashPool = signupOnly.length ? signupOnly : sheets;
       const dashHtml = dashPool.map((s) => `<option value="${s.id}">${s.name} (${s.rowCount} rows)</option>`).join('');
 
@@ -6475,8 +6749,8 @@
       $('statSheetsSub').textContent = `${totalRows} total recorded row${totalRows === 1 ? '' : 's'}`;
       $('navSheetsBadge').textContent = String(sheets.length);
 
-      const successSheet = sheets.find((s) => s.id === 'successful-accounts');
-      const cardsSheet = sheets.find((s) => s.id === 'payment-cards');
+      const successSheet = sheets.find((s) => inferSheetCategoryUi(s) === 'successful');
+      const cardsSheet = getActiveCardsSheetFromList(sheets);
       const paidCount = successSheet ? successSheet.rowCount : 0;
       const cardsCount = cardsSheet ? cardsSheet.rowCount : 0;
       $('statSuccess').textContent = `${paidCount} Paid`;
@@ -6969,7 +7243,7 @@
 
       /* Track signup sheets status & paymentStatus date stamps */
       cachedSheetsMap.forEach((sheet, sheetId) => {
-        if (sheetId === 'successful-accounts' || sheetId === 'payment-cards') return;
+        if (inferSheetCategoryUi(sheet) !== 'accounts') return;
         (sheet.rows || []).forEach((r, idx) => {
           const o = sheetRowToObj(sheet, r);
           if (!Object.values(o).some(Boolean)) return;
@@ -6997,8 +7271,8 @@
         });
       });
 
-      /* Track payment-cards status date stamps */
-      const pc = cachedSheetsMap.get('payment-cards');
+      /* Track active payment-cards sheet status date stamps */
+      const pc = getActiveCardsSheetFromCache();
       if (pc) {
         (pc.rows || []).forEach((r, idx) => {
           const o = sheetRowToObj(pc, r);
@@ -7039,7 +7313,7 @@
       let everWorkedCards = 0;
       let declinedCardsAll = 0;
       let totalValidCards = 0;
-      const pc = cachedSheetsMap.get('payment-cards');
+      const pc = getActiveCardsSheetFromCache();
       if (pc) {
         const timingMap = (pc.cardTiming && typeof pc.cardTiming === 'object') ? pc.cardTiming : {};
         const nowMs = Date.now();
@@ -7091,7 +7365,7 @@
       }
 
       cachedSheetsMap.forEach((sheet, sheetId) => {
-        if (sheetId === 'successful-accounts' || sheetId === 'payment-cards') return;
+        if (inferSheetCategoryUi(sheet) !== 'accounts') return;
         const usedSsnsUi = new Set(paidSsnsUi);
         const usedMailsUi = new Set(paidMailsUi);
         (sheet.rows || []).forEach((r) => {
@@ -7248,8 +7522,8 @@
       }
 
       /* Also include FICO scores recorded on unpaid approved accounts in signup sheets */
-      cachedSheetsMap.forEach((sheet, sheetId) => {
-        if (sheetId === 'successful-accounts' || sheetId === 'payment-cards') return;
+      cachedSheetsMap.forEach((sheet) => {
+        if (inferSheetCategoryUi(sheet) !== 'accounts') return;
         (sheet.rows || []).forEach((r) => {
           const o = sheetRowToObj(sheet, r);
           const fico = Number(String(o.ficoScore || '').replace(/\D/g, ''));
@@ -7933,23 +8207,107 @@
       }
     };
 
-    $('btnNewSheet').onclick = async () => {
-      const name = await uiPrompt({
-        title: 'Create New Sheet',
-        message: 'Enter a name for the new signup sheet.',
-        label: 'Sheet name',
-        defaultValue: 'New signups',
-        confirmLabel: 'Create Sheet',
-      });
-      if (!name) return;
+    /* Bespoke Create New Sheet Modal Controller (with Accounts vs Payment Cards category selector) */
+    let selectedNewSheetCategory = 'accounts';
+    const NEW_SHEET_DEFAULTS = {
+      accounts: 'New signups',
+      cards: 'Payment cards',
+    };
+
+    function syncNewSheetCategoryUi(nextCategory) {
+      const prevCat = selectedNewSheetCategory;
+      selectedNewSheetCategory = nextCategory === 'cards' ? 'cards' : 'accounts';
+      const isCards = selectedNewSheetCategory === 'cards';
+
+      $('btnCatAccounts').classList.toggle('is-selected', !isCards);
+      $('btnCatAccounts').setAttribute('aria-checked', !isCards ? 'true' : 'false');
+      $('btnCatCards').classList.toggle('is-selected', isCards);
+      $('btnCatCards').setAttribute('aria-checked', isCards ? 'true' : 'false');
+
+      const nameInp = $('inpNewSheetName');
+      const curVal = nameInp.value.trim();
+      if (!curVal || curVal === NEW_SHEET_DEFAULTS[prevCat] || curVal === NEW_SHEET_DEFAULTS.accounts || curVal === NEW_SHEET_DEFAULTS.cards) {
+        nameInp.value = NEW_SHEET_DEFAULTS[selectedNewSheetCategory];
+      }
+
+      $('newSheetColsPreview').innerHTML = isCards
+        ? '<strong>Default headers:</strong> cardNumber · month · year · cvv · status · usedFor<br><span style="color:var(--forest)">✓ Automatically set as the active card sheet for bot payments</span>'
+        : '<strong>Default headers:</strong> email · firstName · lastName · phone · addressLine1 · city · state · zip · dateOfBirth · password · ssn · proxy …';
+    }
+
+    function closeNewSheetModal() {
+      const bd = $('csNewSheetModalBackdrop');
+      if (!bd.classList.contains('is-open')) return;
+      bd.classList.remove('is-open');
+      setTimeout(() => {
+        if (!bd.classList.contains('is-open')) bd.hidden = true;
+      }, 180);
+    }
+
+    function openNewSheetModal() {
+      closeAllCustomSelects();
+      closeAllCustomCalendars();
+      const statusSheets = (latestStatusPayload && latestStatusPayload.sheets) || [...cachedSheetsMap.values()];
+      const hasAnyCardSheet = statusSheets.some((s) => isCardSheetUi(s));
+      /* If the user accidentally deleted their card sheet, pre-select Payment Cards automatically */
+      const initialCat = hasAnyCardSheet ? 'accounts' : 'cards';
+      $('inpNewSheetName').value = NEW_SHEET_DEFAULTS[initialCat];
+      syncNewSheetCategoryUi(initialCat);
+
+      const bd = $('csNewSheetModalBackdrop');
+      bd.hidden = false;
+      void bd.offsetWidth;
+      bd.classList.add('is-open');
+      setTimeout(() => {
+        $('inpNewSheetName').focus();
+        $('inpNewSheetName').select();
+      }, 30);
+    }
+
+    async function submitCreateNewSheet() {
+      const name = $('inpNewSheetName').value.trim() || NEW_SHEET_DEFAULTS[selectedNewSheetCategory];
+      const category = selectedNewSheetCategory;
       try {
-        const sheet = await api('/api/sheets/create', { method: 'POST', body: JSON.stringify({ name }) });
+        const sheet = await api('/api/sheets/create', {
+          method: 'POST',
+          body: JSON.stringify({ name, category }),
+        });
+        closeNewSheetModal();
         knownSheets = '';
         await refresh();
         await loadSheet(sheet.id);
+        await refreshAllStatsSheets(true);
+        showBriefSavedPill(
+          category === 'cards' ? 'Created Payment Cards sheet (active for bot)' : 'Created Accounts sheet',
+          1500
+        );
       } catch (e) {
-        await uiAlert(e.message, 'Could Not Create Sheet');
+        await uiAlert(e.message || 'Could not create sheet.', 'Could Not Create Sheet');
       }
+    }
+
+    $('btnCatAccounts').onclick = () => syncNewSheetCategoryUi('accounts');
+    $('btnCatCards').onclick = () => syncNewSheetCategoryUi('cards');
+    $('csNewSheetCloseBtn').onclick = closeNewSheetModal;
+    $('csNewSheetCancelBtn').onclick = closeNewSheetModal;
+    $('csNewSheetCreateBtn').onclick = () => submitCreateNewSheet();
+    $('csNewSheetModalBackdrop').addEventListener('click', (e) => {
+      if (e.target === $('csNewSheetModalBackdrop')) closeNewSheetModal();
+    });
+    $('inpNewSheetName').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitCreateNewSheet();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !$('csNewSheetModalBackdrop').hidden) {
+        closeNewSheetModal();
+      }
+    });
+
+    $('btnNewSheet').onclick = () => {
+      openNewSheetModal();
     };
 
     $('btnAddCol').onclick = async () => {

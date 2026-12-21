@@ -11,23 +11,27 @@ import { rand, sleep } from './util.js';
 
 const EMAIL_FIELDS = [
   '#login-email',
+  '#login-form input[type="email"]',
+  '#login-form input[name="username"]',
   '[data-mod-name="loginform"] input[type="email"]',
   '[data-mod-name="loginform"] input[name="username"]',
-  'input[name="username"]',
-  'input[type="email"]',
-  'input[autocomplete="username"]',
+  'form[action*="login" i] input[name="username"]',
+  'form[action*="login" i] input[type="email"]',
 ];
 
 const PASSWORD_FIELDS = [
   '#login-password',
+  '#login-form input[type="password"]',
   '[data-mod-name="loginform"] input[type="password"]',
-  'input[name="password"]',
-  'input[type="password"]',
-  'input[autocomplete="current-password"]',
+  'form[action*="login" i] input[name="password"]',
+  'form[action*="login" i] input[type="password"]',
 ];
 
 const VERIFY_SUBJECT = /please verify your email/i;
-const VERIFY_LINK = /verify email/i;
+const VERIFY_LINK = /verify\s*(?:your\s*|my\s*)?email(?:\s*address)?|confirm\s*(?:your\s*)?email/i;
+
+const MAIL_SIGNUP_OR_WRONG_URL_RE =
+  /(?:^https?:\/\/signup\.mail\.com\b)|\/(?:sign-?up|register|registration|create-?account|mail\/create-email-account|premium-?mail)\b/i;
 
 const NETWORK_OR_GATEWAY_ERROR_RE =
   /this site can['’]t be reached|took too long to respond|unexpectedly closed the connection|refused to connect|connection was reset|no internet|problem loading page|unable to connect|err_connection_[a-z0-9_]+|err_timed_out|err_name_not_resolved|err_empty_response|err_network_[a-z0-9_]+|err_proxy_[a-z0-9_]+|err_tunnel_[a-z0-9_]+|err_ssl_[a-z0-9_]+|err_http2_[a-z0-9_]+|dns_probe_[a-z0-9_]+|502 bad gateway|503 service unavailable|504 gateway time-?out|service temporarily unavailable/i;
@@ -132,9 +136,31 @@ async function inspectFrameNetworkError(root) {
   return { hasError: false, reason: '' };
 }
 
+function isCoreMailClientFrame(frame) {
+  let fUrl = '';
+  let fName = '';
+  try {
+    fUrl = frame.url?.() || '';
+    fName = frame.name?.() || '';
+  } catch {
+    return false;
+  }
+  if (/ad|banner|sky|promo|oas|gpt|google|safeframe|doubleclick|taboola|outbrain/i.test(`${fName} ${fUrl}`)) {
+    return false;
+  }
+  if (/^https?:\/\/(?:3c-[a-z0-9-]*|webmail[a-z0-9-]*|navigator[a-z0-9-]*)\.mail\.com\b/i.test(fUrl)) {
+    return true;
+  }
+  /* Only treat a chrome-error child frame as a core mail frame if its frame name explicitly identifies the 3c mail client */
+  if (/^(chrome-error|edge-error):/i.test(fUrl) && /^(?:3c|mail|webmail|app|thirdPartyFrame_mail)/i.test(fName)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Checks whether a mail.com page (homepage or webmail inbox) is unreachable or loaded broken/incompletely.
- * Returns `{ ok: true }` when healthy, or `{ ok: false, kind: 'unreachable' | 'broken', reason }`.
+ * Never triggers false-positive reloads for blocked/failed ad iframes when the login controls or inbox UI are already on screen.
  */
 export async function diagnoseMailPage(page, mode = 'home') {
   trackPageNavigations(page);
@@ -154,30 +180,14 @@ export async function diagnoseMailPage(page, mode = 'home') {
     return { ok: false, kind: 'unreachable', reason: mainErr.reason };
   }
 
-  /* Check visible child mail.com iframes for "This site can't be reached" / sub-frame errors */
-  for (const frame of page.frames()) {
-    if (frame === page.mainFrame()) continue;
-    let fUrl = '';
-    try {
-      fUrl = frame.url() || '';
-    } catch {
-      continue;
-    }
-    if (!fUrl || fUrl === 'about:blank') continue;
-    const isRelevantMailFrame =
-      /^(chrome-error|edge-error):/i.test(fUrl) || /(?:^|\.)mail\.com\b/i.test(fUrl);
-    if (!isRelevantMailFrame) continue;
-    const frameErr = await inspectFrameNetworkError(frame);
-    if (frameErr.hasError) {
-      return { ok: false, kind: 'unreachable', reason: `mail.com frame error (${frameErr.reason})` };
-    }
-  }
-
   const effectiveMode = isMailClientUrl(url) ? 'inbox' : mode;
 
   if (effectiveMode === 'home') {
     if (!/mail\.com/i.test(url)) {
       return { ok: false, kind: 'unreachable', reason: `not on mail.com (${url})` };
+    }
+    if (MAIL_SIGNUP_OR_WRONG_URL_RE.test(url)) {
+      return { ok: false, kind: 'wrong-page', reason: 'landed on mail.com sign-up page instead of login' };
     }
     const homeHealth = await page
       .evaluate(() => {
@@ -196,11 +206,10 @@ export async function diagnoseMailPage(page, mode = 'home') {
           '#login-button',
           '#login-email',
           '#login-password',
+          '#login-form',
           '[data-mod-name="loginform"]',
           'a.button-login',
           'button.button-login',
-          'input[name="username"]',
-          'input[type="email"]',
         ];
         let hasLoginControl = loginSelectors.some((s) => {
           const el = document.querySelector(s);
@@ -216,7 +225,6 @@ export async function diagnoseMailPage(page, mode = 'home') {
             }
           }
         }
-        /* Detect completely unstyled broken HTML when stylesheet tags exist in <head> but 0 loaded & default serif font rendered */
         const bodyFont = document.body ? getComputedStyle(document.body).fontFamily || '' : '';
         const stylesBroken = linkStyles > 0 && styleCount === 0 && /times/i.test(bodyFont);
         return {
@@ -247,7 +255,9 @@ export async function diagnoseMailPage(page, mode = 'home') {
     return { ok: true, kind: 'ok', reason: '' };
   }
 
-  /* effectiveMode === 'inbox' */
+  /* effectiveMode === 'inbox'
+     Check whether inbox UI is ALREADY visible first — if Inbox / message list / email pane is on screen,
+     NEVER report an error or reload because of third-party/ad sub-iframes! */
   const roots = [page, ...page.frames().filter((f) => f !== page.mainFrame())];
   let sawInboxUi = false;
   let sawBrokenStyles = false;
@@ -260,7 +270,8 @@ export async function diagnoseMailPage(page, mode = 'home') {
     } catch {
       continue;
     }
-    if (rUrl && !/mail\.com/i.test(rUrl)) continue;
+    /* Allow mail.com frames plus about:blank / about:srcdoc reading-pane frames; skip third-party ad domains */
+    if (rUrl && !/^(?:about:|blob:)/i.test(rUrl) && !/mail\.com/i.test(rUrl)) continue;
     const frameState = await root
       .evaluate(() => {
         const txt = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
@@ -276,16 +287,20 @@ export async function diagnoseMailPage(page, mode = 'home') {
           return r.width > 6 && r.height > 6;
         };
         let hasMailUi = false;
-        if (/please verify your email|no email selected|0 emails|inbox is empty|folder is empty/i.test(txt)) {
+        if (
+          /please verify your email|verify email|noreply@creditstrong\.com|no email selected|0 emails|inbox is empty|folder is empty|compose email/i.test(
+            txt
+          )
+        ) {
           hasMailUi = true;
         }
         if (!hasMailUi) {
-          for (const el of document.querySelectorAll('a, button, [role="treeitem"], [role="row"], [role="listitem"], tr, li')) {
+          for (const el of document.querySelectorAll('a, button, [role="treeitem"], [role="row"], [role="listitem"], tr, li, nav')) {
             if (!isVis(el)) continue;
             const label = `${el.innerText || el.textContent || ''} ${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`
               .replace(/\s+/g, ' ')
               .trim();
-            if (/\b(inbox|compose|e-?mail|spam|junk|trash|sent|refresh|verify your email)\b/i.test(label)) {
+            if (/\b(inbox|compose|unread|spam|junk|trash|sent|folders|verify your email)\b/i.test(label)) {
               hasMailUi = true;
               break;
             }
@@ -295,7 +310,7 @@ export async function diagnoseMailPage(page, mode = 'home') {
           textLen: txt.length,
           stylesBroken,
           hasMailUi,
-          connectionLost: /connection lost|temporary error|unable to load (mail|messages)/i.test(txt) && !hasMailUi,
+          connectionLost: /connection lost|unable to load (mail|messages)/i.test(txt) && !hasMailUi,
         };
       })
       .catch(() => null);
@@ -303,24 +318,36 @@ export async function diagnoseMailPage(page, mode = 'home') {
     if (!frameState) continue;
     totalTextLen += frameState.textLen;
     if (frameState.stylesBroken) sawBrokenStyles = true;
-    if (frameState.connectionLost) {
-      return { ok: false, kind: 'broken', reason: 'mail.com webmail connection lost / temporary error' };
-    }
     if (frameState.hasMailUi && !frameState.stylesBroken) {
       sawInboxUi = true;
+      break;
+    }
+    if (frameState.connectionLost) {
+      return { ok: false, kind: 'broken', reason: 'mail.com webmail connection lost' };
     }
   }
 
   if (sawInboxUi) {
     return { ok: true, kind: 'ok', reason: '' };
   }
+
+  /* Only if NO inbox UI rendered at all, check if a core mail.com client iframe hit a network error */
+  for (const frame of page.frames()) {
+    if (frame === page.mainFrame()) continue;
+    if (!isCoreMailClientFrame(frame)) continue;
+    const frameErr = await inspectFrameNetworkError(frame);
+    if (frameErr.hasError) {
+      return { ok: false, kind: 'unreachable', reason: `mail.com client frame error (${frameErr.reason})` };
+    }
+  }
+
   if (sawBrokenStyles) {
     return { ok: false, kind: 'broken', reason: 'mail.com inbox stylesheets did not load properly' };
   }
   return {
     ok: false,
     kind: 'broken',
-    reason: totalTextLen < 20 ? 'mail.com inbox rendered blank' : 'mail.com inbox contents did not finish loading properly',
+    reason: totalTextLen < 20 ? 'mail.com inbox rendered blank' : 'mail.com inbox contents still loading',
   };
 }
 
@@ -434,51 +461,178 @@ async function dismissCookies(page) {
   }
 }
 
-/** The homepage login panel: label "Email address", not the top search box or the signup form. */
+async function isInputInsideLoginForm(loc) {
+  return loc
+    .evaluate((el) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const form = el.closest('form, #login-form, [data-mod-name="loginform"]');
+      if (!form) {
+        return el.id === 'login-email' || el.id === 'login-password';
+      }
+      const meta = `${form.id || ''} ${form.className || ''} ${form.getAttribute('action') || ''} ${form.getAttribute('data-mod-name') || ''}`;
+      if (/sign-?up|register|registration|create-?account|search/i.test(meta)) return false;
+      if (/login|auth|signin/i.test(meta) || el.id === 'login-email' || el.id === 'login-password') return true;
+      /* Accept generic form only if it actually pairs an email/username input with a password input */
+      return Boolean(form.querySelector('input[type="password"]'));
+    })
+    .catch(() => false);
+}
+
+/** The homepage login panel: label "Email address" strictly inside the login form (never search or sign-up). */
 async function emailAddressField(page) {
-  const labeled = page.getByRole('textbox', { name: /email address/i }).first();
-  if (await labeled.isVisible().catch(() => false)) return labeled;
-  const byLabel = page.getByLabel(/email address/i).first();
-  if (await byLabel.isVisible().catch(() => false)) return byLabel;
-  return firstVisible(page, EMAIL_FIELDS);
-}
+  const direct = await firstVisible(page, EMAIL_FIELDS);
+  if (direct && (await isInputInsideLoginForm(direct))) return direct;
 
-/** The password box in that same panel. */
-async function passwordField(page) {
-  const labeled = page.getByRole('textbox', { name: /^password$/i }).first();
-  if (await labeled.isVisible().catch(() => false)) return labeled;
-  const byLabel = page.getByLabel(/^password$/i).first();
-  if (await byLabel.isVisible().catch(() => false)) return byLabel;
-  return firstVisible(page, PASSWORD_FIELDS);
-}
-
-/** Top-right "Log in" next to Sign up. Clicking it opens the panel. */
-async function headerLogin(page) {
-  const opener = page.locator('#login-button, a.button-login, button.button-login').first();
-  if (await opener.isVisible().catch(() => false)) return opener;
-  const link = page.getByRole('link', { name: /^log in$/i }).first();
-  if (await link.isVisible().catch(() => false)) return link;
-  return null;
-}
-
-/** Green "Log in" in the same form as the password field. Never a header or page link. */
-async function panelLoginButton(page) {
-  const pass = await passwordField(page);
-  const form = pass ? pass.locator('xpath=ancestor::form[1]') : null;
-  const scopes = [form, page.locator('#login-form, [data-mod-name="loginform"]')].filter(Boolean);
-  for (const scope of scopes) {
-    const button = scope.locator('button.login-submit, button[type="submit"]').filter({ hasText: /^log in$/i }).first();
-    if (await button.isVisible().catch(() => false)) return button;
+  const candidates = [
+    page.locator('#login-form, [data-mod-name="loginform"]').getByRole('textbox', { name: /email address/i }).first(),
+    page.getByRole('textbox', { name: /email address/i }).first(),
+    page.getByLabel(/email address/i).first(),
+    page.locator('form:has(input[type="password"]) input[name="username"], form:has(input[type="password"]) input[type="email"]').first(),
+  ];
+  for (const loc of candidates) {
+    if ((await loc.isVisible().catch(() => false)) && (await isInputInsideLoginForm(loc))) {
+      return loc;
+    }
   }
   return null;
 }
 
-async function clickPanelLogin(page) {
-  const button = await panelLoginButton(page);
-  if (!button) return;
-  await realClick(page, button).catch((err) => {
-    if (!clickWasInterrupted(err)) throw err;
+/** The password box in that same login panel (never a sign-up password field). */
+async function passwordField(page) {
+  const direct = await firstVisible(page, PASSWORD_FIELDS);
+  if (direct && (await isInputInsideLoginForm(direct))) return direct;
+
+  const candidates = [
+    page.locator('#login-form, [data-mod-name="loginform"]').locator('input[type="password"]').first(),
+    page.getByLabel(/^password$/i).first(),
+    page.locator('input[type="password"]').first(),
+  ];
+  for (const loc of candidates) {
+    if ((await loc.isVisible().catch(() => false)) && (await isInputInsideLoginForm(loc))) {
+      return loc;
+    }
+  }
+  return null;
+}
+
+/** Top-right "Log in" opener (explicitly excluding any "Sign up" button or link). */
+async function headerLogin(page) {
+  const selectors = ['#login-button', 'a.button-login', 'button.button-login', '[data-webdriver="login-button"]'];
+  for (const sel of selectors) {
+    const loc = page.locator(sel).first();
+    if (await loc.isVisible().catch(() => false)) return loc;
+  }
+  const candidates = page.locator('header a, header button, nav a, nav button, a, button').filter({
+    hasText: /^\s*log\s*in\s*$/i,
   });
+  const count = Math.min(await candidates.count().catch(() => 0), 8);
+  for (let i = 0; i < count; i++) {
+    const item = candidates.nth(i);
+    if (!(await item.isVisible().catch(() => false))) continue;
+    const safe = await item
+      .evaluate((el) => {
+        const meta = `${el.id || ''} ${el.className || ''} ${el.getAttribute('href') || ''}`;
+        return !/sign-?up|register|create/i.test(meta);
+      })
+      .catch(() => false);
+    if (safe) return item;
+  }
+  return null;
+}
+
+/** Green "Log in" submit button inside the same login form as the password field — never Sign up or a header link. */
+async function panelLoginButton(page) {
+  const pass = await passwordField(page);
+  const form = pass ? pass.locator('xpath=ancestor::form[1]') : null;
+  const scopes = [form, page.locator('#login-form, [data-mod-name="loginform"]')].filter(Boolean);
+
+  for (const scope of scopes) {
+    const candidates = [
+      scope.locator('button.login-submit, #login-submit, input.login-submit').first(),
+      scope.locator('button[type="submit"], input[type="submit"]').filter({ hasText: /^\s*(log\s*in|sign\s*in)\s*$/i }).first(),
+      scope.locator('button[type="submit"], input[type="submit"]').first(),
+      scope.locator('button, [role="button"]').filter({ hasText: /^\s*(log\s*in|sign\s*in)\s*$/i }).first(),
+    ];
+    for (const btn of candidates) {
+      if (!(await btn.isVisible().catch(() => false))) continue;
+      const isSafeLoginSubmit = await btn
+        .evaluate((el) => {
+          const txt = (el.innerText || el.textContent || el.getAttribute('value') || '').replace(/\s+/g, ' ').trim();
+          const meta = `${el.id || ''} ${el.className || ''} ${el.getAttribute('href') || ''}`;
+          if (/sign\s*up|register|create|free\s+email/i.test(txt)) return false;
+          if (/sign-?up|register|create/i.test(meta)) return false;
+          return true;
+        })
+        .catch(() => false);
+      if (isSafeLoginSubmit) return btn;
+    }
+  }
+  return null;
+}
+
+/**
+ * Clicks the green "Log in" submit button safely without `force: true` coordinate clicks
+ * (which could hit a "Sign up" hero button underneath if the header dropdown shifts),
+ * falling back to direct `form.requestSubmit(submitBtn)` on the login `<form>` itself.
+ */
+async function submitMailLoginForm(page, passLoc = null) {
+  const button = await panelLoginButton(page);
+  if (button) {
+    const clickedCleanly = await button
+      .click({ timeout: 4500 })
+      .then(() => true)
+      .catch(async (err) => {
+        if (clickWasInterrupted(err) && /navigation|target closed|detached/i.test(err?.message || '')) {
+          return true;
+        }
+        return false;
+      });
+    if (clickedCleanly) return true;
+
+    const domSubmittedFromBtn = await button
+      .evaluate((btn) => {
+        const form = btn.form || btn.closest('form');
+        if (form && typeof form.requestSubmit === 'function') {
+          form.requestSubmit(btn instanceof HTMLElement ? btn : undefined);
+          return true;
+        }
+        btn.click();
+        return true;
+      })
+      .catch(() => false);
+    if (domSubmittedFromBtn) return true;
+  }
+
+  const pf = passLoc || (await passwordField(page));
+  if (pf) {
+    const domSubmittedFromForm = await pf
+      .evaluate((input) => {
+        const form = input.closest('form');
+        if (!form) return false;
+        const meta = `${form.id || ''} ${form.className || ''} ${form.getAttribute('action') || ''}`;
+        if (/sign-?up|register|create/i.test(meta)) return false;
+        const submitBtn = form.querySelector(
+          'button.login-submit, #login-submit, button[type="submit"], input[type="submit"]'
+        );
+        if (typeof form.requestSubmit === 'function') {
+          if (submitBtn) form.requestSubmit(submitBtn);
+          else form.requestSubmit();
+          return true;
+        }
+        if (submitBtn && typeof submitBtn.click === 'function') {
+          submitBtn.click();
+          return true;
+        }
+        form.submit();
+        return true;
+      })
+      .catch(() => false);
+    if (domSubmittedFromForm) return true;
+
+    await pf.press('Enter', { timeout: 1800 }).catch(() => {});
+    return true;
+  }
+  return false;
 }
 
 function clickWasInterrupted(err) {
@@ -498,13 +652,19 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
     curUrl = '';
   }
 
-  /* Initial navigation (or forced reload when a prior round saw a broken/logout-error mail.com tab) */
-  if (forceReload || !/mail\.com/i.test(curUrl) || MAIL_TEMP_LOGIN_ERROR_URL_RE.test(curUrl)) {
+  /* Initial navigation (or forced reload when a prior round saw a broken/logout-error/signup mail.com tab) */
+  if (
+    forceReload ||
+    !/mail\.com/i.test(curUrl) ||
+    MAIL_TEMP_LOGIN_ERROR_URL_RE.test(curUrl) ||
+    MAIL_SIGNUP_OR_WRONG_URL_RE.test(curUrl)
+  ) {
     try {
       if (
         forceReload &&
         /^https?:\/\/[^/]*mail\.com/i.test(curUrl) &&
-        !MAIL_TEMP_LOGIN_ERROR_URL_RE.test(curUrl)
+        !MAIL_TEMP_LOGIN_ERROR_URL_RE.test(curUrl) &&
+        !MAIL_SIGNUP_OR_WRONG_URL_RE.test(curUrl)
       ) {
         await page.reload({ waitUntil: 'domcontentloaded', timeout: 50000 });
       } else {
@@ -520,8 +680,8 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     checkStop(shouldStop);
 
-    /* Wait up to 10s on each attempt for mail.com's async login widget or inbox client to finish mounting */
-    const settleUntil = Date.now() + 10000;
+    /* Wait up to 13s on each attempt so slow proxies finish mounting mail.com's login header without needless reloads */
+    const settleUntil = Date.now() + 13000;
     let diag = { ok: false, kind: 'broken', reason: 'loading' };
     while (Date.now() < settleUntil) {
       checkStop(shouldStop);
@@ -532,7 +692,11 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
         }
         return;
       }
-      /* If Chromium already rendered "This site can't be reached" / 502-504, don't wait 10s — reload after gap right away */
+      if (diag.kind === 'wrong-page') {
+        await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+        continue;
+      }
+      /* Only break early if the main page itself rendered "This site can't be reached" / 502-504 */
       if (diag.kind === 'unreachable' && diag.reason !== 'blank page') {
         break;
       }
@@ -563,15 +727,24 @@ async function acquireMailLoginFields(page, shouldStop, log) {
   await pauseAfterLoad(page);
   await dismissCookies(page);
   await page
-    .waitForSelector('#login-button, #login-email, [data-mod-name="loginform"], .button-login', { timeout: 12000 })
+    .waitForSelector('#login-button, #login-email, #login-form, [data-mod-name="loginform"], .button-login', {
+      timeout: 12000,
+    })
     .catch(() => {});
+
+  if (await findInboxPage(page.context(), page)) {
+    return { alreadyInbox: true, emailField: null, passField: null };
+  }
 
   let emailField = await emailAddressField(page);
   if (!emailField) {
     const open = await headerLogin(page);
     if (open) {
-      await realClick(page, open).catch(() => {});
-      await sleepWithStop(rand(500, 1100), shouldStop);
+      /* Click header "Log in" directly without force:true coordinate clicks so we never hit "Sign up" beside it */
+      await open.click({ timeout: 5000 }).catch(async () => {
+        await open.evaluate((el) => el.click()).catch(() => {});
+      });
+      await sleepWithStop(rand(450, 900), shouldStop);
     }
     const deadline = Date.now() + 8500;
     while (!emailField && Date.now() < deadline) {
@@ -593,6 +766,20 @@ async function acquireMailLoginFields(page, shouldStop, log) {
     }
   }
   return { alreadyInbox: false, emailField, passField };
+}
+
+async function fillLoginCredentialsCleanly(page, fields, email, password) {
+  await fields.emailField.click({ timeout: 5000 }).catch(async () => {
+    await fields.emailField.focus().catch(() => {});
+  });
+  await fields.emailField.fill('').catch(() => {});
+  await typeLikeHuman(fields.emailField, email, { exact: true });
+
+  await fields.passField.click({ timeout: 5000 }).catch(async () => {
+    await fields.passField.focus().catch(() => {});
+  });
+  await fields.passField.fill('').catch(() => {});
+  await typeLikeHuman(fields.passField, password, { exact: true });
 }
 
 async function signIn(page, email, password, shouldStop, log, { forceReload = false } = {}) {
@@ -636,15 +823,9 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
   if (!fields.emailField) throw new Error('mail.com login form did not appear after reloading.');
   if (!fields.passField) throw new Error('mail.com did not show the password field after reloading.');
 
-  await realClick(page, fields.emailField);
-  await fields.emailField.fill('').catch(() => {});
-  await typeLikeHuman(fields.emailField, email, { exact: true });
+  await fillLoginCredentialsCleanly(page, fields, email, password);
 
-  await realClick(page, fields.passField);
-  await fields.passField.fill('').catch(() => {});
-  await typeLikeHuman(fields.passField, password, { exact: true });
-
-  let deadline = Date.now() + 65000;
+  let deadline = Date.now() + 70000;
   let submitted = false;
   let lastSubmitAt = 0;
   let postLoginReloads = 0;
@@ -661,7 +842,6 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
     await sleepWithStop(gapMs, shouldStop);
     try {
       const nowUrl = page.url() || '';
-      /* Always load clean https://www.mail.com/ (and reload if already on root) so /logout?ls=te is cleared and a fresh form token loads */
       if (/^https?:\/\/(www\.)?mail\.com\/?$/i.test(nowUrl)) {
         await page.reload({ waitUntil: 'domcontentloaded', timeout: 45000 });
       } else {
@@ -677,13 +857,7 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
     if (!nextFields.emailField || !nextFields.passField) return 'missing-fields';
 
     fields = nextFields;
-    await realClick(page, fields.emailField);
-    await fields.emailField.fill('').catch(() => {});
-    await typeLikeHuman(fields.emailField, email, { exact: true });
-
-    await realClick(page, fields.passField);
-    await fields.passField.fill('').catch(() => {});
-    await typeLikeHuman(fields.passField, password, { exact: true });
+    await fillLoginCredentialsCleanly(page, fields, email, password);
 
     submitted = false;
     lastSubmitAt = 0;
@@ -705,7 +879,7 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
       return already;
     }
 
-    /* Check if the post-login redirect hit "This site can't be reached" / 502-504 on slow internet */
+    /* Check if the post-login redirect hit "This site can't be reached" / 502-504 on the main frame */
     const netErr = await inspectFrameNetworkError(page);
     if (netErr.hasError && postLoginReloads < maxPostLoginReloads) {
       postLoginReloads += 1;
@@ -739,24 +913,27 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
       throw new Error('mail.com rejected the mailbox password. The mail.com tab is left open.');
     }
 
-    /* Detect mail.com/logout?ls=te ("PLEASE TRY AGAIN! A temporary error has occurred." / "Go to login") or bounced login pages */
+    /* Recover if an accidental link/redirect sent the tab to mail.com's Sign-up page, /logout?ls=te, or logged-out bounce */
+    const hitWrongSignupPage = MAIL_SIGNUP_OR_WRONG_URL_RE.test(landed);
     const hitTempLoginError =
       MAIL_TEMP_LOGIN_ERROR_URL_RE.test(landed) || MAIL_TEMP_LOGIN_ERROR_TEXT_RE.test(body);
     const silentHomepageBounce =
       submitted &&
       lastSubmitAt > 0 &&
-      Date.now() - lastSubmitAt > 8500 &&
+      Date.now() - lastSubmitAt > 13000 &&
       !stillOnForm &&
       /^https?:\/\/(www\.)?mail\.com\/?(?:[?#]|$)/i.test(landed) &&
       Boolean(await headerLogin(page));
 
-    if ((hitTempLoginError || silentHomepageBounce) && tempLoginRetries < maxTempLoginRetries) {
+    if ((hitWrongSignupPage || hitTempLoginError || silentHomepageBounce) && tempLoginRetries < maxTempLoginRetries) {
       const state = await reloadAndRefillLogin(
-        MAIL_TEMP_LOGIN_ERROR_TEXT_RE.test(body)
-          ? 'PLEASE TRY AGAIN! A temporary error has occurred'
-          : hitTempLoginError
-            ? `temporary login redirect (${landed.split('?')[0]})`
-            : 'returned to logged-out mail.com homepage'
+        hitWrongSignupPage
+          ? 'redirected away from login page'
+          : MAIL_TEMP_LOGIN_ERROR_TEXT_RE.test(body)
+            ? 'PLEASE TRY AGAIN! A temporary error has occurred'
+            : hitTempLoginError
+              ? `temporary login redirect (${landed.split('?')[0]})`
+              : 'returned to logged-out mail.com homepage'
       );
       if (state === 'inbox') {
         const inboxNow = (await findInboxPage(page.context(), page)) || page;
@@ -770,29 +947,33 @@ async function signIn(page, email, password, shouldStop, log, { forceReload = fa
       continue;
     }
 
-    if (!submitted || stillOnForm) {
+    /* Submit the green Log in button once, and wait at least 8s for navigation before ever clicking again */
+    const readyForInitialSubmit = !submitted;
+    const formStillIdleAfterWait = Boolean(stillOnForm) && submitted && Date.now() - lastSubmitAt > 8000;
+    if (readyForInitialSubmit || formStillIdleAfterWait) {
       if (!submitted) console.log('Clicking Log in on mail.com.');
-      /* Re-fill if a reload cleared the form fields */
-      if (submitted && stillOnForm) {
+      if (formStillIdleAfterWait && stillOnForm) {
         const curEmailVal = await stillOnForm.inputValue().catch(() => '');
-        if (!curEmailVal) {
-          await typeLikeHuman(stillOnForm, email, { exact: true });
-          const pf = await passwordField(page);
-          if (pf) await typeLikeHuman(pf, password, { exact: true });
+        const pfNow = await passwordField(page);
+        const curPassVal = pfNow ? await pfNow.inputValue().catch(() => '') : '';
+        if (!curEmailVal || !curPassVal) {
+          await fillLoginCredentialsCleanly(
+            page,
+            { emailField: stillOnForm, passField: pfNow || fields.passField },
+            email,
+            password
+          );
         }
       }
-      await clickPanelLogin(page);
-      const pfStillVisible = await passwordField(page);
-      if (pfStillVisible) {
-        await pfStillVisible.press('Enter', { timeout: 1800 }).catch(() => {});
-      }
+      const pfForSubmit = await passwordField(page);
+      await submitMailLoginForm(page, pfForSubmit);
       submitted = true;
       lastSubmitAt = Date.now();
     }
     if (MAIL_TEMP_LOGIN_ERROR_URL_RE.test(landed) && tempLoginRetries >= maxTempLoginRetries) {
       throw new Error('mail.com kept showing a temporary login error after reloading. Returning to retry.');
     }
-    await sleepWithStop(900, shouldStop);
+    await sleepWithStop(650, shouldStop);
   }
   const inbox = await findInboxPage(page.context(), page);
   if (inbox) {
@@ -844,11 +1025,12 @@ async function ensureHealthyInboxPage(inbox, shouldStop, log) {
   if (!inbox) return false;
   trackPageNavigations(inbox);
   const maxAttempts = 4;
-  const reloadGapsMs = [3000, 4500, 6200];
+  const reloadGapsMs = [3200, 4800, 6500];
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     checkStop(shouldStop);
-    const settleUntil = Date.now() + 12500;
+    /* Give slow proxies up to 18s for navigator-*.mail.com + 3c-*.mail.com SPA to mount before reloading */
+    const settleUntil = Date.now() + 18000;
     let diag = { ok: false, kind: 'broken', reason: 'loading inbox' };
 
     while (Date.now() < settleUntil) {
@@ -863,7 +1045,7 @@ async function ensureHealthyInboxPage(inbox, shouldStop, log) {
       if (diag.kind === 'unreachable') {
         break;
       }
-      await sleepWithStop(600, shouldStop);
+      await sleepWithStop(550, shouldStop);
     }
 
     if (diag.ok) return true;
@@ -889,13 +1071,20 @@ async function ensureHealthyInboxPage(inbox, shouldStop, log) {
 
 async function findSubject(page) {
   const roots = [page, ...page.frames().filter((frame) => frame !== page.mainFrame())];
+  const rowSelector =
+    'tr, li, [role="row"], [role="option"], [role="listitem"], [class*="mail-item" i], [class*="message-item" i], [class*="list-item" i], [data-mail-id], [data-message-id]';
   for (const root of roots) {
-    /* Prefer the topmost (newest) row in mail.com's inbox list over any open reading-pane header */
-    const row = root
-      .locator('tr, li, [role="row"], [role="option"], [role="listitem"]')
-      .filter({ hasText: VERIFY_SUBJECT })
-      .first();
-    if (await row.isVisible().catch(() => false)) return row;
+    const rows = root.locator(rowSelector).filter({ hasText: VERIFY_SUBJECT });
+    const count = Math.min(await rows.count().catch(() => 0), 8);
+    for (let i = 0; i < count; i++) {
+      const candidate = rows.nth(i);
+      if (!(await candidate.isVisible().catch(() => false))) continue;
+      const box = await candidate.boundingBox().catch(() => null);
+      /* Must be a single message row (not an entire message-list wrapper container) */
+      if (box && box.height >= 20 && box.height <= 165 && box.width >= 100) {
+        return candidate;
+      }
+    }
     const titled = root.locator('[title*="verify your email" i], [aria-label*="verify your email" i]').first();
     if (await titled.isVisible().catch(() => false)) return titled;
     const text = root.getByText(VERIFY_SUBJECT).first();
@@ -909,7 +1098,7 @@ async function findVerifyLink(page) {
   for (const root of roots) {
     const link = root.getByRole('link', { name: VERIFY_LINK }).first();
     if (await link.isVisible().catch(() => false)) return link;
-    const anchor = root.locator('a', { hasText: VERIFY_LINK }).first();
+    const anchor = root.locator('a, [role="link"]', { hasText: VERIFY_LINK }).first();
     if (await anchor.isVisible().catch(() => false)) return anchor;
     const href = root.locator('a[href*="creditstrong.com"], a[href*="confirm/email"]').first();
     if (await href.isVisible().catch(() => false)) return href;
@@ -934,39 +1123,80 @@ async function domClickVerificationSubject(page) {
         const visit = (root) => {
           const nodes = root.querySelectorAll ? root.querySelectorAll('*') : [];
           for (const el of nodes) {
-            const label = `${el.getAttribute?.('title') || ''} ${el.getAttribute?.('aria-label') || ''}`;
+            if (!(el instanceof HTMLElement)) continue;
+            const label = `${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`;
             const own = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (/please verify your email/i.test(label) || (/please verify your email/i.test(own) && own.length < 220)) {
-              hits.push(el);
+            if (/please verify your email/i.test(label) || (/please verify your email/i.test(own) && own.length < 180)) {
+              const rect = el.getBoundingClientRect();
+              if (rect.width > 8 && rect.height > 6 && rect.height <= 145) {
+                hits.push(el);
+              }
             }
             if (el.shadowRoot) visit(el.shadowRoot);
           }
         };
         visit(document);
+
+        const findSingleRowContainer = (el) => {
+          let cur = el;
+          let bestRow = null;
+          while (cur && cur !== document.body && cur !== document.documentElement) {
+            const r = cur.getBoundingClientRect();
+            if (r.height > 165) break;
+            if (
+              r.height >= 26 &&
+              r.width >= 140 &&
+              (cur.matches?.(
+                'li, tr, [role="listitem"], [role="row"], [role="option"], [class*="item" i], [class*="row" i], [tabindex]'
+              ) ||
+                getComputedStyle(cur).cursor === 'pointer')
+            ) {
+              bestRow = cur;
+            }
+            cur = cur.parentElement;
+          }
+          return bestRow;
+        };
+
         const scored = hits
           .map((el) => {
-            const row = el.closest?.('li, tr, [role="listitem"], [role="row"], [role="option"]') || null;
-            const box = (row || el).getBoundingClientRect?.() || { top: 99999, left: 99999, width: 0, height: 0 };
-            return { el, row, top: box.top, left: box.left, visible: box.width > 8 && box.height > 8 };
+            const row = findSingleRowContainer(el);
+            const targetBox = (row || el).getBoundingClientRect();
+            return {
+              el,
+              row,
+              top: targetBox.top,
+              left: targetBox.left,
+              area: targetBox.width * targetBox.height,
+              visible: targetBox.width > 10 && targetBox.height > 8 && targetBox.height <= 165,
+            };
           })
           .filter((item) => item.visible);
-        /* Prefer rows in the inbox list (left pane, topmost = newest message) */
+
+        /* Prefer topmost single row in the message list (newest email) — never an outer wrapper */
         scored.sort((a, b) => {
-          const aIsRow = a.row ? 0 : 1;
-          const bIsRow = b.row ? 0 : 1;
-          if (aIsRow !== bIsRow) return aIsRow - bIsRow;
-          if (Math.abs(a.top - b.top) > 6) return a.top - b.top;
-          return a.left - b.left;
+          const aHasRow = a.row ? 0 : 1;
+          const bHasRow = b.row ? 0 : 1;
+          if (aHasRow !== bHasRow) return aHasRow - bHasRow;
+          if (Math.abs(a.top - b.top) > 10) return a.top - b.top;
+          return a.area - b.area;
         });
+
         const best = scored[0];
-        const target = best?.el || hits[0];
-        if (!target) return false;
-        const row =
-          best?.row || target.closest?.('li, tr, [role="listitem"], [role="row"], [role="option"], a') || target;
-        for (const el of [target, row]) {
-          el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window }));
-          el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }));
-          el.click?.();
+        if (!best) return false;
+        const targets = [best.el, best.row].filter(Boolean);
+        for (const el of targets) {
+          const r = el.getBoundingClientRect();
+          const clientX = r.left + Math.min(Math.max(24, r.width * 0.42), 200);
+          const clientY = r.top + r.height * 0.5;
+          const evtInit = { bubbles: true, cancelable: true, view: window, clientX, clientY, button: 0 };
+          if (typeof PointerEvent === 'function') {
+            el.dispatchEvent(new PointerEvent('pointerdown', evtInit));
+            el.dispatchEvent(new PointerEvent('pointerup', evtInit));
+          }
+          el.dispatchEvent(new MouseEvent('mousedown', evtInit));
+          el.dispatchEvent(new MouseEvent('mouseup', evtInit));
+          el.dispatchEvent(new MouseEvent('click', evtInit));
         }
         return true;
       })
@@ -976,28 +1206,32 @@ async function domClickVerificationSubject(page) {
   return false;
 }
 
-/** Click the Credit Strong row inside mail.com's message list (targeting left side away from right-hand popups). */
-async function clickVerificationSubject(page) {
-  await page.keyboard.press('Escape').catch(() => {});
+/** Click the Credit Strong row inside mail.com's message list (targeting subject text area, avoiding avatar/checkbox & star icon). */
+async function clickVerificationSubject(page, { doubleClick = false } = {}) {
   const subject = await findSubject(page);
   if (subject) {
     await subject.scrollIntoViewIfNeeded().catch(() => {});
     const box = await subject.boundingBox().catch(() => null);
-    if (box && box.width > 20 && box.height > 8) {
+    if (box && box.width > 40 && box.height > 8 && box.height <= 165) {
+      /* Aim at the subject/sender text column (avoiding far-left avatar/checkbox and far-right star button) */
       const safePos = {
-        x: Math.min(Math.max(16, box.width * 0.28), 140),
+        x: box.width > 160 ? Math.min(Math.max(62, box.width * 0.42), 210) : Math.max(12, box.width * 0.45),
         y: Math.max(4, box.height * 0.5),
       };
-      await subject.click({ position: safePos, timeout: 6000 }).catch(async (err) => {
-        if (!clickWasInterrupted(err)) throw err;
-        await subject.click({ force: true, timeout: 4000 }).catch(() => {});
-      });
+      if (doubleClick) {
+        await subject.dblclick({ position: safePos, timeout: 5000 }).catch(() => {});
+      } else {
+        await subject.click({ position: safePos, timeout: 6000 }).catch(async (err) => {
+          if (!clickWasInterrupted(err)) throw err;
+          await domClickVerificationSubject(page);
+        });
+      }
     } else {
-      await realClick(page, subject).catch((err) => {
-        if (!clickWasInterrupted(err)) throw err;
+      await subject.click({ timeout: 6000 }).catch(async () => {
+        await domClickVerificationSubject(page);
       });
     }
-    await sleep(650);
+    await sleep(950);
     if (await noEmailSelectedVisible(page)) {
       await domClickVerificationSubject(page);
     }
@@ -1029,13 +1263,12 @@ async function clickInboxFolder(page) {
   for (const root of roots) {
     if (!isMailClientUrl(root.url?.() || page.url())) continue;
     const folder = root
-      .getByRole('link', { name: /^inbox$/i })
-      .or(root.getByRole('treeitem', { name: /^inbox$/i }))
-      .or(root.getByText(/^inbox$/i))
+      .getByRole('link', { name: /^inbox(?:\s+\d+)?$/i })
+      .or(root.getByRole('treeitem', { name: /^inbox(?:\s+\d+)?$/i }))
       .first();
     if (await folder.isVisible().catch(() => false)) {
-      await realClick(page, folder);
-      await sleep(rand(600, 1200));
+      await folder.click({ timeout: 4000 }).catch(() => {});
+      await sleep(rand(450, 900));
       return;
     }
   }
@@ -1047,13 +1280,13 @@ async function refreshMailInbox(page) {
     if (!isMailClientUrl(root.url?.() || page.url())) continue;
     const refreshBtn = root
       .locator(
-        'button[title*="refresh" i], a[title*="refresh" i], [role="button"][title*="refresh" i], [aria-label*="refresh" i], button[title*="check" i], a[title*="check" i], [data-webdriver*="refresh" i]'
+        'button[title*="refresh" i], a[title*="refresh" i], [role="button"][title*="refresh" i], [aria-label*="refresh" i], [data-webdriver*="refresh" i]'
       )
       .first();
     if (await refreshBtn.isVisible().catch(() => false)) {
-      await realClick(page, refreshBtn).catch(() => {});
-      await sleep(rand(600, 1100));
-      break;
+      await refreshBtn.click({ timeout: 4000 }).catch(() => {});
+      await sleep(rand(500, 950));
+      return;
     }
   }
   await clickInboxFolder(page);
@@ -1064,18 +1297,27 @@ async function openVerificationMessage(context, loginPage, shouldStop, { exclude
   const deadline = Date.now() + 105_000;
   let lookedInSpam = false;
   let passes = 0;
-  let brokenMessageBodyStrikes = 0;
   let inboxReloadCount = 0;
-  const maxInboxReloads = 3;
+  const maxInboxReloads = 2;
 
   while (Date.now() < deadline) {
     checkStop(shouldStop);
     const inbox = (await findInboxPage(context, loginPage)) || loginPage;
     await activateTabIfHidden(inbox);
 
-    /* If mail.com inbox or its inner iframe broke / hit "This site can't be reached" mid-session, reload with gaps */
-    const health = await diagnoseMailPage(inbox, 'inbox');
-    if (!health.ok && inboxReloadCount < maxInboxReloads) {
+    /* Fast check first: if the Verify Email button is ALREADY loaded and visible in the reading pane, use it right away! */
+    const existingLink = await findVerifyLink(inbox);
+    if (existingLink) {
+      const existingHref = (await existingLink.evaluate((el) => el.href || '').catch(() => '')).trim();
+      if (!hasExclusions || !existingHref || !excludeHrefs.has(existingHref)) {
+        return inbox;
+      }
+    }
+
+    /* Only reload the browser tab if the MAIN page itself crashed to "This site can't be reached" / 502-504
+       (never reload when the inbox UI / email list is already rendered on screen!) */
+    const mainErr = await inspectFrameNetworkError(inbox);
+    if (mainErr.hasError && inboxReloadCount < maxInboxReloads) {
       inboxReloadCount += 1;
       const tracked = getLastTrackedHttpUrl(inbox);
       await reloadPageAfterGap(inbox, {
@@ -1083,23 +1325,31 @@ async function openVerificationMessage(context, loginPage, shouldStop, { exclude
         gapMs: 2800 + inboxReloadCount * 1400,
         attempt: inboxReloadCount,
         maxAttempts: maxInboxReloads,
-        reason: health.reason,
+        reason: mainErr.reason,
         shouldStop,
         log,
       });
       await ensureHealthyInboxPage(inbox, shouldStop, log);
     }
 
-    if (hasExclusions || passes % 3 === 0) {
+    /* Do NOT hit the in-app Refresh button on pass 0 when an unexcluded verification email may already be sitting in the list */
+    const subjectAlreadyVisible = !hasExclusions && Boolean(await findSubject(inbox));
+    if (!subjectAlreadyVisible && (hasExclusions || (passes > 0 && passes % 3 === 0))) {
       await refreshMailInbox(inbox);
     }
     passes += 1;
+
     for (const candidate of mailPages(context, inbox)) {
       if (!(await clickVerificationSubject(candidate))) continue;
       await activateTabIfHidden(candidate);
-      const linkDeadline = Date.now() + (hasExclusions ? 7500 : 13500);
+
+      /* Wait patiently (up to 24s) for the right-hand reading pane to finish loading the email content — ZERO page reloads! */
+      const clickStartedAt = Date.now();
+      const linkDeadline = clickStartedAt + (hasExclusions ? 11000 : 24000);
       let reclicked = false;
+      let doubleClicked = false;
       let sawExcludedOnly = false;
+
       while (Date.now() < linkDeadline) {
         checkStop(shouldStop);
         const link = await findVerifyLink(candidate);
@@ -1108,57 +1358,50 @@ async function openVerificationMessage(context, loginPage, shouldStop, { exclude
           if (!hasExclusions || !href || !excludeHrefs.has(href)) {
             return candidate;
           }
-          /* Current open message still has an already-expired link; refresh inbox for the newer email */
           sawExcludedOnly = true;
           break;
         }
-        /* Check if a reading-pane child iframe failed with "This site can't be reached" */
-        const paneDiag = await diagnoseMailPage(candidate, 'inbox');
-        if (paneDiag.kind === 'unreachable') {
+
+        /* Only abort waiting early if the main tab itself crashed to a network error screen */
+        const tabErr = await inspectFrameNetworkError(candidate);
+        if (tabErr.hasError) {
           break;
         }
-        if (!reclicked && (await noEmailSelectedVisible(candidate))) {
+
+        const elapsed = Date.now() - clickStartedAt;
+        if (!reclicked && elapsed > 2200 && (await noEmailSelectedVisible(candidate))) {
           reclicked = true;
           await clickVerificationSubject(candidate);
+        } else if (!doubleClicked && elapsed > 5500 && (await noEmailSelectedVisible(candidate))) {
+          doubleClicked = true;
+          await clickVerificationSubject(candidate, { doubleClick: true });
         }
+
         const roots = [candidate, ...candidate.frames().filter((frame) => frame !== candidate.mainFrame())];
         for (const root of roots) {
-          const images = root.getByRole('button', { name: /load external images|display images|show images/i }).first();
+          const images = root
+            .getByRole('button', { name: /load external images|display images|show images|show content/i })
+            .first();
           if (await images.isVisible().catch(() => false)) {
-            await realClick(candidate, images).catch(() => {});
+            await images.click({ timeout: 3500 }).catch(() => {});
             break;
           }
         }
-        await sleepWithStop(650, shouldStop);
+        await sleepWithStop(500, shouldStop);
       }
 
-      /* Subject was clicked, not excluded, yet reading pane body never loaded the Verify Email button -> reload broken inbox page */
-      if (!sawExcludedOnly && inboxReloadCount < maxInboxReloads) {
-        brokenMessageBodyStrikes += 1;
-        const paneDiag = await diagnoseMailPage(candidate, 'inbox');
-        if (paneDiag.kind === 'unreachable' || brokenMessageBodyStrikes >= 2) {
-          brokenMessageBodyStrikes = 0;
-          inboxReloadCount += 1;
-          const tracked = getLastTrackedHttpUrl(candidate);
-          await reloadPageAfterGap(candidate, {
-            fallbackUrl: isMailClientUrl(tracked) ? tracked : 'https://www.mail.com/',
-            gapMs: 3000 + inboxReloadCount * 1500,
-            attempt: inboxReloadCount,
-            maxAttempts: maxInboxReloads,
-            reason: paneDiag.ok ? 'email message body did not render properly' : paneDiag.reason,
-            shouldStop,
-            log,
-          });
-          await ensureHealthyInboxPage(candidate, shouldStop, log);
-        }
+      if (sawExcludedOnly) {
+        /* Older link was expired; gently use mail.com's own refresh icon on the next pass (no full page reload) */
+        continue;
       }
     }
+
     if (!lookedInSpam && Date.now() > deadline - 50000) {
       lookedInSpam = true;
       const spam = inbox.getByRole('link', { name: /spam|junk/i }).or(inbox.getByText(/^spam$|^junk$/i)).first();
       if (await spam.isVisible().catch(() => false)) await realClick(inbox, spam).catch(() => {});
     }
-    await sleepWithStop(hasExclusions ? 2400 : 1600, shouldStop);
+    await sleepWithStop(hasExclusions ? 2400 : 1800, shouldStop);
   }
   throw new Error('The Credit Strong "Please verify your email" message is not in the inbox yet. mail.com is left open.');
 }
@@ -1387,17 +1630,25 @@ export async function verifyCreditStrongEmail(
         inbox = await openVerificationMessage(context, signedIn, shouldStop, { excludeHrefs: expiredHrefs, log });
       } catch (err) {
         if (err.code === 'STOPPED' || shouldStop?.()) throw err;
-        log(`${err.message || 'The verification email is not open yet.'} Reloading inbox and trying again.`);
-        const tracked = getLastTrackedHttpUrl(signedIn);
-        await reloadPageAfterGap(signedIn, {
-          fallbackUrl: isMailClientUrl(tracked) ? tracked : 'https://www.mail.com/',
-          gapMs: 3200,
-          attempt: round,
-          maxAttempts: 4,
-          reason: 'verification email not visible yet',
-          shouldStop,
-          log,
-        });
+        const inboxDiag = await diagnoseMailPage(signedIn, 'inbox');
+        if (inboxDiag.ok) {
+          /* Inbox UI is loaded fine — use in-app folder refresh instead of reloading the whole webmail page */
+          log(`${err.message || 'The verification email is not open yet.'} Refreshing inbox…`);
+          await refreshMailInbox(signedIn).catch(() => {});
+          await sleepWithStop(2200, shouldStop);
+        } else {
+          log(`${err.message || 'The verification email is not open yet.'} Reloading broken inbox and trying again.`);
+          const tracked = getLastTrackedHttpUrl(signedIn);
+          await reloadPageAfterGap(signedIn, {
+            fallbackUrl: isMailClientUrl(tracked) ? tracked : 'https://www.mail.com/',
+            gapMs: 3200,
+            attempt: round,
+            maxAttempts: 4,
+            reason: inboxDiag.reason || 'inbox did not render cleanly',
+            shouldStop,
+            log,
+          });
+        }
         continue;
       }
       for (let attempt = 1; attempt <= 3 && !verified; attempt++) {

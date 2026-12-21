@@ -74,6 +74,90 @@ export function formatSuccessCountdownText(createdAtRaw, nowMs = Date.now()) {
 }
 export const CARDS_SHEET_ID = 'payment-cards';
 export const CARD_COLUMNS = ['cardNumber', 'month', 'year', 'cvv', 'status', 'usedFor'];
+export const SHEET_CATEGORIES = new Set(['accounts', 'cards', 'successful']);
+
+/**
+ * Infers or normalizes a sheet's category ('accounts' | 'cards' | 'successful')
+ * so both newly categorized sheets and legacy sheets resolve consistently.
+ */
+export function inferSheetCategory(sheet, fallbackId = '') {
+  const id = String(sheet?.id || fallbackId || '').trim();
+  if (id === SUCCESS_SHEET_ID || sheet?.category === 'successful') return 'successful';
+  if (sheet?.category === 'cards') return 'cards';
+  if (sheet?.category === 'accounts' && id !== CARDS_SHEET_ID) return 'accounts';
+  if (id === CARDS_SHEET_ID) return 'cards';
+  const cols = Array.isArray(sheet?.columns) ? sheet.columns : [];
+  if (cols.includes('cardNumber') && !cols.includes('ssn') && !cols.includes('firstName')) {
+    return 'cards';
+  }
+  return 'accounts';
+}
+
+function readAllRawCardSheets() {
+  if (!fs.existsSync(DIR)) return [];
+  const out = [];
+  for (const f of fs.readdirSync(DIR)) {
+    if (!f.endsWith('.json')) continue;
+    const fullPath = path.join(DIR, f);
+    try {
+      const s = readJson(fullPath);
+      const id = String(s?.id || f.replace(/\.json$/i, '')).trim();
+      if (!id) continue;
+      if (inferSheetCategory(s, id) === 'cards') {
+        const mtimeMs = (() => {
+          try {
+            return fs.statSync(fullPath).mtimeMs || 0;
+          } catch {
+            return 0;
+          }
+        })();
+        out.push({ id, sheet: s, fullPath, rowCount: Array.isArray(s.rows) ? s.rows.length : 0, mtimeMs });
+      }
+    } catch {
+      /* ignore unreadable file */
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolves the ID of the active Payment Cards sheet that the bot uses for all card trials & status updates.
+ * Prefers the sheet explicitly marked `activeCardSheet: true`, then `'payment-cards'`, then the most populated/recent card sheet.
+ */
+export function resolveCardsSheetId() {
+  const cardSheets = readAllRawCardSheets();
+  if (!cardSheets.length) return CARDS_SHEET_ID;
+  const flagged = cardSheets.find((entry) => entry.sheet?.activeCardSheet === true);
+  if (flagged) return flagged.id;
+  const defaultNamed = cardSheets.find((entry) => entry.id === CARDS_SHEET_ID);
+  if (defaultNamed) return defaultNamed.id;
+  cardSheets.sort((a, b) => {
+    if (b.rowCount !== a.rowCount) return b.rowCount - a.rowCount;
+    return b.mtimeMs - a.mtimeMs;
+  });
+  return cardSheets[0].id;
+}
+
+/** Marks a specific 'cards'-category sheet as the active card sheet used by the bot. */
+export function setActiveCardsSheet(targetId) {
+  const cleanId = String(targetId || '').trim();
+  if (!cleanId) throw new Error('Sheet id is required.');
+  const target = getSheet(cleanId);
+  if (inferSheetCategory(target, cleanId) !== 'cards') {
+    throw new Error(`"${target.name || cleanId}" is not a Payment Cards sheet.`);
+  }
+  const cardSheets = readAllRawCardSheets();
+  for (const entry of cardSheets) {
+    const shouldBeActive = entry.id === cleanId;
+    const nextCategory = 'cards';
+    if (entry.sheet.activeCardSheet !== shouldBeActive || entry.sheet.category !== nextCategory) {
+      entry.sheet.category = nextCategory;
+      entry.sheet.activeCardSheet = shouldBeActive;
+      writeJson(entry.fullPath, entry.sheet);
+    }
+  }
+  return getSheet(cleanId);
+}
 
 /** Parse pipe- or newline-delimited card remarks (most recent status first). */
 export function parseCardHistoryList(raw) {
@@ -523,13 +607,22 @@ export function validateSignupRow(data) {
 
 export function listSheets() {
   if (!fs.existsSync(DIR)) return [];
+  const activeCardsId = resolveCardsSheetId();
   return fs
     .readdirSync(DIR)
     .filter((f) => f.endsWith('.json'))
     .map((f) => {
       try {
         const s = readJson(path.join(DIR, f));
-        return { id: s.id, name: s.name, columns: s.columns || [], rowCount: (s.rows || []).length };
+        const category = inferSheetCategory(s, s.id);
+        return {
+          id: s.id,
+          name: s.name,
+          category,
+          activeCardSheet: category === 'cards' && s.id === activeCardsId,
+          columns: s.columns || [],
+          rowCount: (s.rows || []).length,
+        };
       } catch {
         return null;
       }
@@ -590,7 +683,7 @@ function ensureSuccessSheetColumns(sheet) {
 
 function ensureAccountSheetColumns(sheet, id) {
   if (!sheet || !Array.isArray(sheet.columns)) return false;
-  if (id === SUCCESS_SHEET_ID || id === CARDS_SHEET_ID) return false;
+  if (inferSheetCategory(sheet, id) !== 'accounts') return false;
   /* Only migrate signup/account sheets (those carrying ssn + status columns) */
   if (!sheet.columns.includes('ssn') || !sheet.columns.includes('status')) return false;
   let changed = false;
@@ -665,31 +758,58 @@ export function getSheet(id) {
   const s = readJson(p);
   s.columns = s.columns || [];
   s.rows = s.rows || [];
-  const migratedSuccess = id === SUCCESS_SHEET_ID && ensureSuccessSheetColumns(s);
-  const migratedAccounts = ensureAccountSheetColumns(s, id);
-  const migratedCards = id === CARDS_SHEET_ID && ensureCardSheetNormalized(s);
-  if (migratedSuccess || migratedAccounts || migratedCards) {
+  const category = inferSheetCategory(s, id);
+  let categoryUpdated = false;
+  if (s.category !== category) {
+    s.category = category;
+    categoryUpdated = true;
+  }
+  const migratedSuccess = category === 'successful' && ensureSuccessSheetColumns(s);
+  const migratedAccounts = category === 'accounts' && ensureAccountSheetColumns(s, id);
+  const migratedCards = category === 'cards' && ensureCardSheetNormalized(s);
+  if (categoryUpdated || migratedSuccess || migratedAccounts || migratedCards) {
     try {
       writeJson(p, s);
     } catch {
       /* read-only fallback */
     }
   }
+  if (category === 'cards') {
+    s.activeCardSheet = id === resolveCardsSheetId();
+  }
   return s;
 }
 
-export function createSheet({ name, columns } = {}) {
+export function createSheet({ name, category = 'accounts', columns } = {}) {
   ensureDir(DIR);
-  const base = slug(name);
+  const normCat = String(category || 'accounts').trim().toLowerCase() === 'cards' ? 'cards' : 'accounts';
+  const defaultName = normCat === 'cards' ? 'Payment cards' : 'New signups';
+  const cleanName = String(name || '').trim() || defaultName;
+  const base = slug(cleanName);
   let id = base;
   let i = 2;
   while (fs.existsSync(file(id))) id = `${base}-${i++}`;
+
+  const defaultCols = normCat === 'cards' ? [...CARD_COLUMNS] : [...DEFAULT_COLUMNS];
   const sheet = {
     id,
-    name: name || id,
-    columns: columns && columns.length ? columns : [...DEFAULT_COLUMNS],
+    name: cleanName,
+    category: normCat,
+    columns: Array.isArray(columns) && columns.length ? columns : defaultCols,
     rows: [],
   };
+  if (normCat === 'cards') {
+    /* Deactivate older card sheets so the newly created card sheet is immediately used by the bot */
+    for (const entry of readAllRawCardSheets()) {
+      if (entry.sheet.activeCardSheet) {
+        entry.sheet.activeCardSheet = false;
+        try {
+          writeJson(entry.fullPath, entry.sheet);
+        } catch {}
+      }
+    }
+    sheet.activeCardSheet = true;
+  }
   writeJson(file(id), sheet);
   return sheet;
 }
@@ -729,7 +849,8 @@ export function saveSheet(id, { name, columns, rows } = {}) {
         'Refusing to save: the grid had no data (browser read failed). Reload the sheet and try Save again — your file on disk was not changed.'
       );
     }
-    if (id === CARDS_SHEET_ID) {
+    const sheetCategory = inferSheetCategory(sheet, id);
+    if (sheetCategory === 'cards') {
       const migrated = migrateCardSheet(sheet.columns, nonEmpty);
       if (hasActiveBookings()) {
         /* While workers are running, preserve worker-written card status/usedFor if the UI autosaved a slightly older snapshot */
@@ -833,11 +954,11 @@ export function saveSheet(id, { name, columns, rows } = {}) {
         }
       }
       sheet.rows = nonEmpty;
-      if (id === SUCCESS_SHEET_ID) {
+      if (sheetCategory === 'successful') {
         ensureSuccessSheetColumns(sheet);
       }
       let dedupSummary = null;
-      if (id !== SUCCESS_SHEET_ID && !hasActiveBookings()) {
+      if (sheetCategory === 'accounts' && !hasActiveBookings()) {
         dedupSummary = cleanDuplicateSsnRowsInPlace(sheet);
       }
       writeJson(sheetPath, sheet);
@@ -853,7 +974,19 @@ export function saveSheet(id, { name, columns, rows } = {}) {
 export function deleteSheet(id) {
   const p = file(id);
   if (fs.existsSync(p)) fs.rmSync(p);
-  return { ok: true };
+  /* If the deleted sheet was the active card sheet and another card sheet exists, promote the remaining card sheet */
+  const remainingCardSheets = readAllRawCardSheets();
+  if (remainingCardSheets.length > 0 && !remainingCardSheets.some((e) => e.sheet?.activeCardSheet === true)) {
+    const nextBestId = resolveCardsSheetId();
+    const target = remainingCardSheets.find((e) => e.id === nextBestId) || remainingCardSheets[0];
+    if (target) {
+      target.sheet.activeCardSheet = true;
+      try {
+        writeJson(target.fullPath, target.sheet);
+      } catch {}
+    }
+  }
+  return { ok: true, activeCardsSheetId: resolveCardsSheetId() };
 }
 
 /** Write selected columns on one existing row. Adds a column if it is not on the sheet yet. */
@@ -1109,7 +1242,7 @@ export function cleanDuplicateSsnRowsInPlace(sheet) {
     unusedEmailsKept: 0,
   };
   if (!sheet || !Array.isArray(sheet.columns) || !Array.isArray(sheet.rows)) return emptySummary;
-  if (sheet.id === CARDS_SHEET_ID || sheet.id === SUCCESS_SHEET_ID) return emptySummary;
+  if (inferSheetCategory(sheet, sheet.id) !== 'accounts') return emptySummary;
 
   const ssnCol = sheet.columns.indexOf('ssn');
   const emailCol = sheet.columns.indexOf('email');
@@ -1254,7 +1387,7 @@ export function cleanDuplicateSsnRowsInPlace(sheet) {
 
 /** Disk-persisted wrapper around cleanDuplicateSsnRowsInPlace for pre-run sheet cleanup. */
 export function cleanDuplicateSsnRows(id) {
-  if (!id || id === CARDS_SHEET_ID || id === SUCCESS_SHEET_ID) {
+  if (!id || id === SUCCESS_SHEET_ID) {
     return {
       changed: false,
       removedSsnRows: 0,
@@ -1264,6 +1397,15 @@ export function cleanDuplicateSsnRows(id) {
     };
   }
   const sheet = getSheet(id);
+  if (inferSheetCategory(sheet, id) !== 'accounts') {
+    return {
+      changed: false,
+      removedSsnRows: 0,
+      removedPoBoxRows: 0,
+      totalCleanedSsns: 0,
+      unusedEmailsKept: 0,
+    };
+  }
   const summary = cleanDuplicateSsnRowsInPlace(sheet);
   if (summary.changed) {
     writeJson(file(id), sheet);
@@ -1513,10 +1655,13 @@ export function ensureSheets() {
       /* ignore malformed file here */
     }
   }
-  if (!fs.existsSync(file(CARDS_SHEET_ID))) {
+  /* Only seed default payment-cards.json if NO card-category sheet exists yet */
+  if (readAllRawCardSheets().length === 0 && !fs.existsSync(file(CARDS_SHEET_ID))) {
     writeJson(file(CARDS_SHEET_ID), {
       id: CARDS_SHEET_ID,
       name: 'Payment cards',
+      category: 'cards',
+      activeCardSheet: true,
       columns: [...CARD_COLUMNS],
       rows: [],
     });
@@ -1524,7 +1669,7 @@ export function ensureSheets() {
 }
 
 /**
- * Records a card attempt outcome on Payment cards while preserving ALL earlier remarks.
+ * Records a card attempt outcome on the active Payment Cards sheet while preserving ALL earlier remarks.
  * The newest/current status is placed first ("current | older1 | older2") so a previously
  * working card ("works") is never erased when a subsequent attempt fails.
  */
@@ -1539,9 +1684,10 @@ export function recordCardOutcome(
     timestampMs = Date.now(),
   } = {}
 ) {
-  const sheet = getSheet(CARDS_SHEET_ID);
+  const cardsId = resolveCardsSheetId();
+  const sheet = getSheet(cardsId);
   const row = sheet.rows[rowIndex];
-  if (!row) throw new Error(`Sheet "${CARDS_SHEET_ID}" has no row ${rowIndex}`);
+  if (!row) throw new Error(`Sheet "${cardsId}" has no row ${rowIndex}`);
 
   for (const colName of ['status', 'usedFor']) {
     if (!sheet.columns.includes(colName)) {
@@ -1599,25 +1745,17 @@ export function recordCardOutcome(
   row[statusIdx] = statusList.join(' | ');
   row[usedIdx] = statusList.length <= 1 && usedList[0] === '—' ? '' : usedList.join(' | ');
 
-  writeJson(file(CARDS_SHEET_ID), sheet);
+  writeJson(file(cardsId), sheet);
   return sheet;
 }
 
 /**
- * Resolves the full cardNumber from Payment cards for an account (by last4, email, or person name)
- * when an already-paid or pre-linked account completes without re-typing the card digits.
+ * Resolves the full cardNumber from the active Payment Cards sheet (and any sibling card sheets as fallback)
+ * for an account (by last4, email, or person name).
  */
 export function findCardNumberForAccount({ email = '', name = '', last4 = '' } = {}) {
-  let sheet;
-  try {
-    sheet = getSheet(CARDS_SHEET_ID);
-  } catch {
-    return '';
-  }
-  const cardIdx = sheet.columns.indexOf('cardNumber');
-  const statusIdx = sheet.columns.indexOf('status');
-  const usedIdx = sheet.columns.indexOf('usedFor');
-  if (cardIdx < 0) return '';
+  const activeId = resolveCardsSheetId();
+  const candidateIds = [activeId, ...readAllRawCardSheets().map((e) => e.id).filter((id) => id !== activeId)];
 
   const wantLast4 = String(last4 || '').replace(/\D/g, '').slice(-4);
   const wantEmail = parseEmailWithPassword(String(email || '')).email.trim().toLowerCase();
@@ -1626,40 +1764,53 @@ export function findCardNumberForAccount({ email = '', name = '', last4 = '' } =
   let fallbackByLast4 = '';
   let fallbackByUser = '';
 
-  for (const row of sheet.rows) {
-    const num = String(row[cardIdx] || '').replace(/\D/g, '');
-    if (!num) continue;
-    const rawStatus = statusIdx >= 0 ? String(row[statusIdx] || '') : '';
-    const rawUsed = usedIdx >= 0 ? String(row[usedIdx] || '') : '';
-    const statuses = parseCardHistoryList(rawStatus);
-    const users = rawUsed
-      .split(/\s*\|\s*|\r?\n/)
-      .map((x) => x.trim().toLowerCase())
-      .filter(Boolean);
-
-    const matchesUser = (u) => {
-      if (!u || u === '—') return false;
-      if (wantEmail && u.includes(wantEmail)) return true;
-      if (wantName && wantName.length >= 4 && u.includes(wantName)) return true;
-      return false;
-    };
-
-    const userMatched = users.some(matchesUser);
-
-    if (wantLast4 && num.endsWith(wantLast4)) {
-      if (userMatched) return num;
-      if (cardEverWorked(rawStatus)) fallbackByLast4 = num;
-      else if (!fallbackByLast4) fallbackByLast4 = num;
+  for (const cid of candidateIds) {
+    let sheet;
+    try {
+      sheet = getSheet(cid);
+    } catch {
+      continue;
     }
+    const cardIdx = sheet.columns.indexOf('cardNumber');
+    const statusIdx = sheet.columns.indexOf('status');
+    const usedIdx = sheet.columns.indexOf('usedFor');
+    if (cardIdx < 0) continue;
 
-    if (userMatched) {
-      /* Only match a card by user when that user's slot worked/paid/linked (never a declined card tried earlier on the same user) */
-      for (let k = 0; k < Math.max(statuses.length, users.length); k++) {
-        const slotUser = users[k] ?? (users.length === 1 ? users[0] : '');
-        const slotStatus = statuses[k] ?? (statuses.length === 1 ? statuses[0] : '');
-        if (matchesUser(slotUser) && /^(works|paid|linked)$/i.test(slotStatus || '')) {
-          if (/^(works|paid)$/i.test(slotStatus || '')) return num;
-          if (!fallbackByUser) fallbackByUser = num;
+    for (const row of sheet.rows) {
+      const num = String(row[cardIdx] || '').replace(/\D/g, '');
+      if (!num) continue;
+      const rawStatus = statusIdx >= 0 ? String(row[statusIdx] || '') : '';
+      const rawUsed = usedIdx >= 0 ? String(row[usedIdx] || '') : '';
+      const statuses = parseCardHistoryList(rawStatus);
+      const users = rawUsed
+        .split(/\s*\|\s*|\r?\n/)
+        .map((x) => x.trim().toLowerCase())
+        .filter(Boolean);
+
+      const matchesUser = (u) => {
+        if (!u || u === '—') return false;
+        if (wantEmail && u.includes(wantEmail)) return true;
+        if (wantName && wantName.length >= 4 && u.includes(wantName)) return true;
+        return false;
+      };
+
+      const userMatched = users.some(matchesUser);
+
+      if (wantLast4 && num.endsWith(wantLast4)) {
+        if (userMatched) return num;
+        if (cardEverWorked(rawStatus)) fallbackByLast4 = num;
+        else if (!fallbackByLast4) fallbackByLast4 = num;
+      }
+
+      if (userMatched) {
+        /* Only match a card by user when that user's slot worked/paid/linked (never a declined card tried earlier on the same user) */
+        for (let k = 0; k < Math.max(statuses.length, users.length); k++) {
+          const slotUser = users[k] ?? (users.length === 1 ? users[0] : '');
+          const slotStatus = statuses[k] ?? (statuses.length === 1 ? statuses[0] : '');
+          if (matchesUser(slotUser) && /^(works|paid|linked)$/i.test(slotStatus || '')) {
+            if (/^(works|paid)$/i.test(slotStatus || '')) return num;
+            if (!fallbackByUser) fallbackByUser = num;
+          }
         }
       }
     }
@@ -1668,13 +1819,13 @@ export function findCardNumberForAccount({ email = '', name = '', last4 = '' } =
   return fallbackByLast4 || fallbackByUser || '';
 }
 
-/** Finds the row index in Payment cards for an exact 16-digit card number, or -1 if not present. */
+/** Finds the row index in the active Payment Cards sheet for an exact 16-digit card number, or -1 if not present. */
 export function findCardRowIndexByNumber(cardNumber) {
   const digits = String(cardNumber || '').replace(/\D/g, '');
   if (digits.length < 12) return -1;
   let sheet;
   try {
-    sheet = getSheet(CARDS_SHEET_ID);
+    sheet = getSheet(resolveCardsSheetId());
   } catch {
     return -1;
   }
@@ -1687,13 +1838,13 @@ export function findCardRowIndexByNumber(cardNumber) {
   return -1;
 }
 
-/** True when every matching card in Payment cards with this 4-digit ending is currently declined/ineligible. */
+/** True when every matching card in the active Payment Cards sheet with this 4-digit ending is currently declined/ineligible. */
 export function isCardLast4KnownDeclined(last4, now = Date.now()) {
   const want = String(last4 || '').replace(/\D/g, '').slice(-4);
   if (want.length !== 4) return false;
   let sheet;
   try {
-    sheet = getSheet(CARDS_SHEET_ID);
+    sheet = getSheet(resolveCardsSheetId());
   } catch {
     return false;
   }
@@ -1743,11 +1894,11 @@ export function unsupportedDebitCardReason({ cardNumber = '', month = '', year =
   return '';
 }
 
-/** Marks blank-status unsupported cards (e.g. 15-digit Amex with 4-digit CVV) in Payment cards so they never block 3-digit CVV debit fields. */
+/** Marks blank-status unsupported cards (e.g. 15-digit Amex with 4-digit CVV) in the active Payment Cards sheet so they never block 3-digit CVV debit fields. */
 export function markUnsupportedCardRows() {
   let sheet;
   try {
-    sheet = getSheet(CARDS_SHEET_ID);
+    sheet = getSheet(resolveCardsSheetId());
   } catch {
     return [];
   }
@@ -1781,7 +1932,7 @@ export function markUnsupportedCardRows() {
 export function listOpenCards({ now = Date.now() } = {}) {
   let sheet;
   try {
-    sheet = getSheet(CARDS_SHEET_ID);
+    sheet = getSheet(resolveCardsSheetId());
   } catch {
     return [];
   }
@@ -1829,7 +1980,7 @@ export function listOpenCards({ now = Date.now() } = {}) {
 export function listCoolingCards({ excludeRows = new Set(), now = Date.now() } = {}) {
   let sheet;
   try {
-    sheet = getSheet(CARDS_SHEET_ID);
+    sheet = getSheet(resolveCardsSheetId());
   } catch {
     return [];
   }
