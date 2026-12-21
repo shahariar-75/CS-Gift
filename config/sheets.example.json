@@ -1,0 +1,13 @@
+{
+  "provider": "google_sheets",
+  "note": "Publish your Google Sheet to the web (File → Share → Anyone with link → Viewer), then copy the sheet ID from the URL.",
+  "sheets": [
+    {
+      "id": "creditstrong-signups",
+      "name": "Credit Strong signups",
+      "googleSheetId": "PASTE_SHEET_ID_HERE",
+      "worksheetGid": "0",
+      "columns": ["email", "firstName", "lastName", "phone", "addressLine1", "dateOfBirth", "password", "ssn"]
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "failure": [
+    { "urlIncludes": "/Rloc/VerificationFailed", "label": "Identity verification failed" },
+    { "urlIncludes": "/Rloc/TroubleVerifyingIdentity", "label": "Trouble verifying identity (asked to scan ID)" },
+    { "urlIncludes": "/Rloc/TroubleVerifyingInfo", "label": "Trouble verifying info" }
+  ],
+  "success": []
+}

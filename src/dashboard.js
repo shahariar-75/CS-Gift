@@ -1,0 +1,786 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { readJson, writeJson, ensureDir, sleep } from './util.js';
+import { buildFlowFiles } from './build-flow.js';
+import {
+  listSheets,
+  getSheet,
+  createSheet,
+  saveSheet,
+  deleteSheet,
+  rowToData,
+  setRow,
+  appendObject,
+  ensureSheets,
+  generatePassword,
+  generatePasswordFromName,
+  normalizeSignupData,
+  validateSignupRow,
+  rowReuseBlockReason,
+  findRunnableRow,
+  findRecoverableRow,
+  noRunnableRowReason,
+  cleanDuplicateSsnRows,
+  markIneligibleStateRows,
+  markDuplicateIdentityRows,
+  markUnsupportedCardRows,
+  listOpenCards,
+  listCoolingCards,
+  isWorkingCardWait5mEnabled,
+  setWorkingCardWait5mEnabled,
+  claimNextAccountRow,
+  hasBookedOpenCardsOutside,
+  getBookingSnapshot,
+  clearWorkerBookings,
+  clearAllBookings,
+  summarizeOpenRowPool,
+  extractReferralUrl,
+  findCardNumberForAccount,
+  formatSuccessCountdownText,
+  SUCCESS_SHEET_ID,
+  CARDS_SHEET_ID,
+} from './sheetstore.js';
+import { getClaudeConfigStatus, isClaudeHelperEnabled, setClaudeHelperEnabled } from './ai-helper.js';
+import { getApiKeysMaskedStatus, loadDotEnv, updateEnvApiKeys } from './firstmail.js';
+import { APP_ROOT, DATA_ROOT, listAvailableFlows, resolveDataPath, resolveFlowFile } from './paths.js';
+import {
+  RESTART_EXIT_CODE,
+  applyUpdate,
+  checkForUpdates,
+  getInstalledReleaseInfo,
+  isUpdateInFlight,
+} from './updater.js';
+import { run } from './runner.js';
+import { DEFAULT_FAILED_PAYMENT_TRIALS, DEFAULT_PLAN_CARD_TRIALS, normalizeTrialLimit } from './checkout.js';
+import { deleteAutomationProfile } from './browser.js';
+
+loadDotEnv();
+if (String(process.env.SFBOT_BROWSER || '').toLowerCase() === 'chrome') {
+  delete process.env.SFBOT_BROWSER;
+  console.warn('sfbot: SFBOT_BROWSER=chrome is ignored. Use ixBrowser or MostLogin.');
+}
+
+const require = createRequire(import.meta.url);
+const STATE_FILE = resolveDataPath('.dashboard-state.json');
+
+const VENDOR = {
+  '/vendor/jspreadsheet.js': { file: 'jspreadsheet-ce/dist/index.js', type: 'text/javascript' },
+  '/vendor/jspreadsheet.css': { file: 'jspreadsheet-ce/dist/jspreadsheet.css', type: 'text/css' },
+  '/vendor/jsuites.js': { file: 'jsuites/dist/jsuites.js', type: 'text/javascript' },
+  '/vendor/jsuites.css': { file: 'jsuites/dist/jsuites.css', type: 'text/css' },
+};
+
+let job = null;
+let jobLog = '';
+let lastReport = null;
+
+function loadState() {
+  try {
+    return readJson(STATE_FILE);
+  } catch {
+    return {};
+  }
+}
+function saveState(st) {
+  writeJson(STATE_FILE, st);
+}
+
+function listDirs(dir, baseDir = DATA_ROOT) {
+  const p = path.join(baseDir, dir);
+  if (!fs.existsSync(p)) return [];
+  return fs.readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().reverse();
+}
+
+function json(res, code, obj) {
+  res.writeHead(code, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
+  res.end(JSON.stringify(obj));
+}
+
+async function readBody(req) {
+  let body = '';
+  for await (const c of req) body += c;
+  return body ? JSON.parse(body) : {};
+}
+
+const HTML = fs.readFileSync(new URL('./dashboard-ui.html', import.meta.url), 'utf8');
+
+export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
+  ensureDir(resolveDataPath('flows'));
+  ensureDir(resolveDataPath('testdata'));
+  ensureDir(resolveDataPath('recordings'));
+  ensureDir(resolveDataPath('sheets'));
+  ensureSheets();
+  /* Default is false (disabled) unless explicitly enabled in saved state */
+  setWorkingCardWait5mEnabled(loadState().workingCardWait5m === true);
+  /* Claude AI rescue helper is enabled by default unless explicitly turned off */
+  setClaudeHelperEnabled(loadState().claudeHelperEnabled !== false);
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET,POST,OPTIONS',
+        'access-control-allow-headers': 'content-type',
+      });
+      return res.end();
+    }
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      const liveHtml = fs.readFileSync(new URL('./dashboard-ui.html', import.meta.url), 'utf8');
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+      });
+      return res.end(liveHtml);
+    }
+    if (VENDOR[url.pathname]) {
+      const v = VENDOR[url.pathname];
+      try {
+        const buf = fs.readFileSync(require.resolve(v.file));
+        res.writeHead(200, { 'content-type': v.type, 'cache-control': 'max-age=86400' });
+        return res.end(buf);
+      } catch {
+        res.writeHead(404);
+        return res.end('vendor asset missing — run npm install');
+      }
+    }
+    if (url.pathname === '/api/status') {
+      return json(res, 200, {
+        browserBackend: 'ixbrowser-or-mostlogin',
+        job: job
+          ? {
+              kind: job.kind,
+              startedAt: job.startedAt,
+              workers: job.workers || 1,
+              activeWorkers: job.activeWorkers || 0,
+              workerStates: job.workerStates || {},
+            }
+          : null,
+        bookings: getBookingSnapshot(),
+        claude: getClaudeConfigStatus(),
+        apiKeys: getApiKeysMaskedStatus(),
+        release: getInstalledReleaseInfo(),
+        updating: isUpdateInFlight(),
+        log: jobLog.slice(-12000),
+        lastReport,
+        state: loadState(),
+        flows: listAvailableFlows(),
+        recordings: listDirs('recordings'),
+        reports: listDirs('reports'),
+        sheets: listSheets(),
+      });
+    }
+    if (url.pathname === '/api/update/check' && req.method === 'GET') {
+      const force = url.searchParams.get('force') === '1';
+      const status = await checkForUpdates({ force });
+      return json(res, 200, status);
+    }
+    if (url.pathname === '/api/update/apply' && req.method === 'POST') {
+      if (job) {
+        return json(res, 409, { error: 'Please stop active workers before installing an update.' });
+      }
+      if (isUpdateInFlight()) {
+        return json(res, 409, { error: 'An update is already installing.' });
+      }
+      try {
+        const result = await applyUpdate();
+        json(res, 200, { ...result, restarting: true });
+        setTimeout(() => {
+          const finishRestart = () => {
+            if (process.env.CSGIFT_SUPERVISED === '1') {
+              process.exit(RESTART_EXIT_CODE);
+            } else {
+              try {
+                const child = spawn(process.execPath, process.argv.slice(1), {
+                  cwd: APP_ROOT,
+                  env: process.env,
+                  detached: true,
+                  stdio: 'ignore',
+                  windowsHide: true,
+                });
+                child.unref();
+              } catch {
+                /* supervisor or manual restart fallback */
+              }
+              process.exit(0);
+            }
+          };
+          try {
+            server.close(() => finishRestart());
+            setTimeout(finishRestart, 900);
+          } catch {
+            finishRestart();
+          }
+        }, 350);
+        return;
+      } catch (e) {
+        return json(res, 500, { error: e.message || 'Update failed.' });
+      }
+    }
+    if (url.pathname === '/api/keys' && req.method === 'GET') {
+      return json(res, 200, { apiKeys: getApiKeysMaskedStatus(), claude: getClaudeConfigStatus() });
+    }
+    if (url.pathname === '/api/keys' && req.method === 'POST') {
+      const body = await readBody(req);
+      const payload = {};
+      if (body.claudeKey !== undefined) payload.claudeKey = body.claudeKey;
+      if (body.claudeBaseUrl !== undefined) payload.claudeBaseUrl = body.claudeBaseUrl;
+      if (body.lokiUser !== undefined) payload.lokiUser = body.lokiUser;
+      if (body.lokiPass !== undefined) payload.lokiPass = body.lokiPass;
+      const apiKeys = updateEnvApiKeys(payload);
+      return json(res, 200, { ok: true, apiKeys, claude: getClaudeConfigStatus() });
+    }
+    if (url.pathname === '/api/sheets' && req.method === 'GET') {
+      return json(res, 200, { sheets: listSheets() });
+    }
+    if (url.pathname === '/api/sheets/get' && req.method === 'GET') {
+      try {
+        return json(res, 200, getSheet(url.searchParams.get('id')));
+      } catch (e) {
+        return json(res, 404, { error: e.message });
+      }
+    }
+    if (url.pathname === '/api/sheets/create' && req.method === 'POST') {
+      return json(res, 200, createSheet(await readBody(req)));
+    }
+    if (url.pathname === '/api/sheets/save' && req.method === 'POST') {
+      const body = await readBody(req);
+      try {
+        return json(res, 200, saveSheet(body.id, body));
+      } catch (e) {
+        return json(res, 400, { error: e.message });
+      }
+    }
+    if (url.pathname === '/api/sheets/delete' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json(res, 200, deleteSheet(body.id));
+    }
+    if (url.pathname === '/api/run' && req.method === 'POST') {
+      if (job) return json(res, 409, { error: 'A job is already running' });
+      const opts = await readBody(req);
+      const site = opts.site || 'creditstrong';
+      const flowPath = resolveFlowFile(site);
+      const dataPath = resolveDataPath('testdata', `${site}.json`);
+      if (!fs.existsSync(flowPath)) return json(res, 400, { error: `Missing flow: flows/${site}.flow.json — click Build flow first` });
+      const startIndex = Number(opts.rowIndex) || 0;
+      if (!opts.sheetId || opts.sheetId === SUCCESS_SHEET_ID || opts.sheetId === CARDS_SHEET_ID) {
+        return json(res, 400, {
+          error: 'Select an accounts sheet and row first (Dry run / Submit always use a sheet row and the browser you picked).',
+        });
+      }
+      if (!findRecoverableRow(opts.sheetId, [], startIndex) && !findRunnableRow(opts.sheetId, startIndex)) {
+        markDuplicateIdentityRows(opts.sheetId);
+        return json(res, 400, { error: noRunnableRowReason(opts.sheetId, startIndex) });
+      }
+      const browser = opts.browser === 'mostlogin' ? 'mostlogin' : 'ixbrowser';
+      const browserName = browser === 'mostlogin' ? 'MostLogin' : 'ixBrowser';
+      const planCardTrials = normalizeTrialLimit(opts.planCardTrials, DEFAULT_PLAN_CARD_TRIALS);
+      const failedPaymentTrials = normalizeTrialLimit(opts.failedPaymentTrials, DEFAULT_FAILED_PAYMENT_TRIALS);
+      const workerCount = Math.max(1, Math.min(15, Math.floor(Number(opts.concurrentWorkers) || 1)));
+      if (opts.workingCardWait5m !== undefined) {
+        const wait5m = Boolean(opts.workingCardWait5m);
+        setWorkingCardWait5mEnabled(wait5m);
+        saveState({ ...loadState(), workingCardWait5m: wait5m });
+      }
+      if (opts.claudeHelperEnabled !== undefined) {
+        const aiOn = Boolean(opts.claudeHelperEnabled);
+        setClaudeHelperEnabled(aiOn);
+        saveState({ ...loadState(), claudeHelperEnabled: aiOn });
+      }
+      job = {
+        kind: opts.submit ? 'run-submit' : 'run-dry',
+        startedAt: new Date().toISOString(),
+        stopRequested: false,
+        workers: workerCount,
+        activeWorkers: 0,
+        workerStates: {},
+        interrupts: new Map(),
+      };
+      jobLog = '';
+      const appendJobLog = (text) => {
+        jobLog += text;
+        if (jobLog.length > 200_000) jobLog = jobLog.slice(-120_000);
+        try {
+          process.stdout.write(text);
+        } catch {
+          /* ignore stdout pipe error */
+        }
+      };
+      runJob(async () => {
+        clearAllBookings();
+        const workerSummary = workerCount > 1 ? `${workerCount} concurrent workers` : '1 worker';
+        const claudeCfg = getClaudeConfigStatus();
+        const claudeNote = claudeCfg.configured && claudeCfg.enabled ? 'ON' : 'OFF';
+        appendJobLog(
+          `Running ${site} (${opts.submit ? 'submit' : 'dry run'}) with ${browserName} (${workerSummary}). Starting at row ${startIndex + 1} and continuing through every open row. Card trials: up to ${planCardTrials} on plan page, up to ${failedPaymentTrials} after failed payment. Claude AI rescue: ${claudeNote}.\n`
+        );
+        const dedup = cleanDuplicateSsnRows(opts.sheetId);
+        if (dedup.totalCleanedSsns > 0) {
+          const parts = [];
+          if (dedup.removedSsnRows > 0) parts.push(`${dedup.removedSsnRows} duplicate SSN(s)`);
+          if (dedup.removedPoBoxRows > 0) parts.push(`${dedup.removedPoBoxRows} PO Box SSN(s)`);
+          appendJobLog(
+            `Cleaned ${parts.join(' and ')} from sheet while keeping all ${dedup.unusedEmailsKept} unused email(s) intact.\n`
+          );
+        }
+        for (const blocked of markIneligibleStateRows(opts.sheetId)) {
+          if (blocked.profileId) await deleteAutomationProfile(blocked.profileId, browser);
+          appendJobLog(
+            blocked.emailPreserved
+              ? `Removed ineligible ${blocked.state} SSN info (${blocked.name}) and preserved its unused email.\n`
+              : `Row ${blocked.rowIndex + 1} (${blocked.name}) is in ${blocked.state}. Credit Strong does not accept Wisconsin or Vermont.\n`
+          );
+        }
+        for (const dup of markDuplicateIdentityRows(opts.sheetId)) {
+          const refNote = dup.earlierRow > 0 ? `earlier row ${dup.earlierRow} (${dup.earlierStatus})` : 'Successful accounts';
+          appendJobLog(`Row ${dup.rowIndex + 1} (${dup.name}) matches ${refNote}. Marked ${dup.label}.\n`);
+        }
+        for (const badCard of markUnsupportedCardRows()) {
+          appendJobLog(
+            `Card row ${badCard.rowIndex + 1} (ending ${badCard.last4}) skipped and marked "${badCard.reason}" (Credit Strong debit form requires 16-digit card + 3-digit CVV).\n`
+          );
+        }
+
+        const pool = summarizeOpenRowPool(opts.sheetId, startIndex);
+        appendJobLog(
+          `Queue check: ${pool.recoverable} saved approved profile(s) to resume + ${pool.runnableNew} open new row(s) ready (${pool.recoverable + pool.runnableNew} claimable across ${workerCount} worker(s)).\n`
+        );
+        if (pool.duplicateIdentity > 0 || pool.incompleteFields > 0) {
+          const notes = [];
+          if (pool.duplicateIdentity > 0) {
+            notes.push(`${pool.duplicateIdentity} open-looking row(s) skipped because SSN/email was already used earlier`);
+          }
+          if (pool.incompleteFields > 0) {
+            notes.push(`${pool.incompleteFields} row(s) waiting for person info (e.g. email-only rows)`);
+          }
+          appendJobLog(`Sheet note: ${notes.join('; ')}.\n`);
+        }
+
+        const deferredVerify = new Set();
+        const deferredNeedsCard = new Set();
+        let lastPoolCooldownLogKey = '';
+        let stopAllWorkers = false;
+        let totalRan = 0;
+        let busyWorkers = 0;
+        let nextAllowedLaunchAt = 0;
+
+        const formatPoolCooldown = (ms) => {
+          const sec = Math.max(1, Math.ceil(Number(ms || 0) / 1000));
+          const m = Math.floor(sec / 60);
+          const s = sec % 60;
+          return m > 0 ? `${m}m ${s}s` : `${s}s`;
+        };
+
+        const waitLaunchSlot = async () => {
+          const now = Date.now();
+          const slot = Math.max(now, nextAllowedLaunchAt);
+          nextAllowedLaunchAt = slot + 300;
+          const waitMs = slot - now;
+          if (waitMs > 0) {
+            const staggerEnd = Date.now() + waitMs;
+            while (Date.now() < staggerEnd) {
+              if (job?.stopRequested || stopAllWorkers) return false;
+              await sleep(100);
+            }
+          }
+          return !(job?.stopRequested || stopAllWorkers);
+        };
+
+        const runWorker = async (workerNum) => {
+          const workerId = `W${workerNum}`;
+          const prefix = workerCount > 1 ? `[${workerId}] ` : '';
+          const wlog = (line) => appendJobLog(`${prefix}${line}\n`);
+
+          /* Claim the initial row synchronously before any await unless all remaining cards are cooling down */
+          const onlyCoolingAtStart =
+            !!opts.submit && listOpenCards().length === 0 && listCoolingCards().length > 0;
+          let pendingClaim = onlyCoolingAtStart
+            ? null
+            : claimNextAccountRow(opts.sheetId, {
+                workerId,
+                startIndex,
+                skipRecoverIndexes: [...deferredVerify],
+              });
+          if (pendingClaim) {
+            busyWorkers += 1;
+            if (job) {
+              job.activeWorkers = busyWorkers;
+              job.workerStates[workerId] = { row: pendingClaim.rowIndex + 1, status: 'starting' };
+            }
+          } else if (job) {
+            job.workerStates[workerId] = { row: null, status: 'standby' };
+          }
+
+          try {
+            while (!job?.stopRequested && !stopAllWorkers) {
+              let currentClaim = pendingClaim;
+              pendingClaim = null;
+
+              if (!currentClaim) {
+                /* If all immediately open cards are temporarily cooling down (5m/20m gap), wait with browsers closed before opening new rows */
+                if (
+                  opts.submit &&
+                  listOpenCards().length === 0 &&
+                  !hasBookedOpenCardsOutside() &&
+                  listCoolingCards().length > 0
+                ) {
+                  const soonest = listCoolingCards()[0];
+                  if (soonest) {
+                    const logKey = `${soonest.rowIndex}:${soonest.cooldownUntil}`;
+                    if (lastPoolCooldownLogKey !== logKey) {
+                      lastPoolCooldownLogKey = logKey;
+                      const gapDesc =
+                        soonest.cooldownReason === '5m-after-work' ? '5-min working-card cooldown' : '20-min retry cooldown';
+                      wlog(
+                        `Waiting ${formatPoolCooldown(soonest.cooldownMsRemaining)} for card ending ${soonest.cardNumber.slice(-4)} (${gapDesc}) before opening next account…`
+                      );
+                    }
+                    if (job) {
+                      job.workerStates[workerId] = { row: null, status: 'cooldown-wait' };
+                    }
+                    const waitSliceEnd = Date.now() + Math.min(1000, soonest.cooldownMsRemaining + 100);
+                    while (Date.now() < waitSliceEnd && !job?.stopRequested && !stopAllWorkers) {
+                      await sleep(250);
+                    }
+                    if (listOpenCards().length > 0 && deferredNeedsCard.size > 0) {
+                      for (const idx of deferredNeedsCard) deferredVerify.delete(idx);
+                      deferredNeedsCard.clear();
+                    }
+                    continue;
+                  }
+                }
+
+                if (listOpenCards().length > 0 && deferredNeedsCard.size > 0) {
+                  for (const idx of deferredNeedsCard) deferredVerify.delete(idx);
+                  deferredNeedsCard.clear();
+                }
+
+                currentClaim = claimNextAccountRow(opts.sheetId, {
+                  workerId,
+                  startIndex,
+                  skipRecoverIndexes: [...deferredVerify],
+                });
+                if (currentClaim) {
+                  busyWorkers += 1;
+                  if (job) {
+                    job.activeWorkers = busyWorkers;
+                    job.workerStates[workerId] = { row: currentClaim.rowIndex + 1, status: 'starting' };
+                  }
+                }
+              }
+
+              if (!currentClaim) {
+                /* Exit only when no sibling worker is still running; otherwise stay in the pool for newly added/autosaved rows */
+                if (busyWorkers === 0) break;
+                if (job) {
+                  job.workerStates[workerId] = { row: null, status: 'standby' };
+                }
+                const pollEnd = Date.now() + 1000;
+                while (Date.now() < pollEnd && !job?.stopRequested && !stopAllWorkers && busyWorkers > 0) {
+                  await sleep(250);
+                }
+                continue;
+              }
+
+              const { rowIndex, data: sheetData, isRecover } = currentClaim;
+
+              try {
+                if (!(await waitLaunchSlot())) {
+                  break;
+                }
+                if (job) {
+                  job.workerStates[workerId] = { row: rowIndex + 1, status: 'running' };
+                }
+                if (isRecover) {
+                  wlog(`Row ${rowIndex + 1} is already approved. Opening that profile to finish the email or the card.`);
+                } else {
+                  wlog(`Booked row ${rowIndex + 1} for ${sheetData.firstName || ''} ${sheetData.lastName || ''}.`.trim());
+                }
+
+                if (!String(sheetData.password || '').trim()) {
+                  sheetData.password = generatePasswordFromName(sheetData.firstName, sheetData.lastName);
+                  if (sheetData.password.length < 10) sheetData.password = generatePassword();
+                  setRow(opts.sheetId, rowIndex, { password: sheetData.password });
+                }
+
+                wlog(`Row ${rowIndex + 1}: ${sheetData.firstName || ''} ${sheetData.lastName || ''} <${sheetData.email || 'missing email'}>`);
+                if (sheetData.proxy) {
+                  wlog(`Proxy: ${String(sheetData.proxy).split(':').slice(0, 2).join(':')} (from sheet).`);
+                }
+
+                let summary;
+                try {
+                  summary = await run({
+                    flowPath,
+                    dataPath: fs.existsSync(dataPath) ? dataPath : undefined,
+                    submit: !!opts.submit,
+                    extendOnUnknown: false,
+                    data: sheetData,
+                    sheetContext: { sheetId: opts.sheetId, rowIndex },
+                    browser,
+                    planCardTrials,
+                    failedPaymentTrials,
+                    workerId,
+                    unattended: true,
+                    shouldStop: () => !!job?.stopRequested,
+                    onInterrupt: (fn) => {
+                      if (job?.interrupts instanceof Map) job.interrupts.set(workerId, fn);
+                    },
+                    onLog: (line) => {
+                      wlog(line);
+                    },
+                  });
+                } catch (err) {
+                  wlog(`Row ${rowIndex + 1} closed or errored (${err.message}). Moving immediately to the next open account.`);
+                  deferredVerify.add(rowIndex);
+                  totalRan += 1;
+                  continue;
+                }
+
+                totalRan += 1;
+                lastReport = summary;
+
+                if (summary.outcome === 'stopped') {
+                  wlog('Stopped. Remaining open rows were not started.');
+                  stopAllWorkers = true;
+                  break;
+                }
+                if (summary.outcome === 'payment-failed') {
+                  wlog(`Row ${rowIndex + 1} payment failed. Closed its browser and continuing independently.`);
+                  deferredVerify.add(rowIndex);
+                  continue;
+                }
+                if (summary.outcome === 'not-paid') {
+                  wlog(
+                    `Row ${rowIndex + 1} approved, but all card trials failed (${summary.outcomeLabel || 'card trials exhausted'}). Removed ${browserName} profile.`
+                  );
+                  if (isRecover) deferredVerify.add(rowIndex);
+                  if (
+                    summary.noCardsLeft &&
+                    listOpenCards().length === 0 &&
+                    !hasBookedOpenCardsOutside() &&
+                    listCoolingCards().length === 0
+                  ) {
+                    wlog('No usable cards remaining in Payment cards sheet. Stopping before starting new rows.');
+                    stopAllWorkers = true;
+                    break;
+                  }
+                  continue;
+                }
+
+                if (summary.outcome === 'needs-payment') {
+                  deferredVerify.add(rowIndex);
+                  if (!summary.noCardsLeft && listCoolingCards().length > 0) {
+                    deferredNeedsCard.add(rowIndex);
+                  }
+                  wlog(
+                    `Row ${rowIndex + 1} approved with card trials remaining (${summary.outcomeLabel || 'needs payment'}). Kept ${browserName} profile saved.`
+                  );
+                  if (
+                    summary.noCardsLeft &&
+                    listOpenCards().length === 0 &&
+                    !hasBookedOpenCardsOutside() &&
+                    listCoolingCards().length === 0
+                  ) {
+                    wlog('No usable cards remaining in Payment cards sheet. Stopping before starting new rows.');
+                    stopAllWorkers = true;
+                    break;
+                  }
+                  continue;
+                }
+
+                wlog(`Row ${rowIndex + 1} done. Outcome: ${summary.outcome} @ ${summary.finalUrl || ''}`);
+                if (summary.outcome === 'failure') {
+                  wlog(`Marked row ${rowIndex + 1} as not approved and deleted the ${browserName} profile.`);
+                }
+                if (summary.outcome === 'pending') {
+                  wlog(`Row ${rowIndex + 1} was left pending. The screen was not a known rejection, so it was not marked not approved.`);
+                }
+                if (isRecover) deferredVerify.add(rowIndex);
+                if (summary.outcome === 'needs-verify') {
+                  deferredVerify.add(rowIndex);
+                  wlog(`Row ${rowIndex + 1} is approved, but the email is not verified yet. Kept ${browserName} profile so the next run opens that mailbox again.`);
+                  continue;
+                }
+                if (summary.paid === true && summary.outcome === 'paid') {
+                  const savedReferralLink = extractReferralUrl(summary.referralLink || '');
+                  const savedReferredBy = extractReferralUrl(summary.referredBy || sheetData.referredBy || '');
+                  const fullPersonName = `${sheetData.firstName || ''} ${sheetData.lastName || ''}`.replace(/\s+/g, ' ').trim();
+                  const savedCardNumber =
+                    String(summary.cardNumber || '').trim() ||
+                    findCardNumberForAccount({
+                      email: summary.signupEmail || sheetData.email || '',
+                      name: fullPersonName,
+                    });
+                  const createdAtIso = new Date().toISOString();
+                  appendObject(SUCCESS_SHEET_ID, {
+                    countdown: formatSuccessCountdownText(createdAtIso),
+                    createdAt: createdAtIso,
+                    email: summary.signupEmail || sheetData.email || '',
+                    firstName: sheetData.firstName || '',
+                    lastName: sheetData.lastName || '',
+                    phone: sheetData.phone || '',
+                    ssn: summary.ssn || sheetData.ssn || '',
+                    ficoScore: summary.ficoScore || '',
+                    password: sheetData.password || '',
+                    cardNumber: savedCardNumber,
+                    referralLink: savedReferralLink,
+                    referredBy: savedReferredBy,
+                    finalUrl: summary.finalUrl || '',
+                    outcome: summary.outcomeLabel || 'Paid. Revolv plan active.',
+                  });
+                  wlog(
+                    savedReferralLink
+                      ? `Saved paid account and its referral link on Successful accounts sheet, and kept its ${browserName} profile.`
+                      : `Saved paid account on Successful accounts sheet (referral link was not shown on Credit Strong yet) and kept its ${browserName} profile.`
+                  );
+                }
+              } finally {
+                job?.interrupts?.delete?.(workerId);
+                clearWorkerBookings(workerId);
+                currentClaim.release();
+                busyWorkers = Math.max(0, busyWorkers - 1);
+                if (job) {
+                  job.activeWorkers = busyWorkers;
+                }
+              }
+            }
+          } finally {
+            if (pendingClaim) {
+              pendingClaim.release();
+              busyWorkers = Math.max(0, busyWorkers - 1);
+            }
+            clearWorkerBookings(workerId);
+            job?.interrupts?.delete?.(workerId);
+            if (job) {
+              job.activeWorkers = busyWorkers;
+              delete job.workerStates[workerId];
+            }
+          }
+        };
+
+        try {
+          await Promise.all(Array.from({ length: workerCount }, (_, i) => runWorker(i + 1)));
+          if (job?.stopRequested) {
+            appendJobLog('Stopped by user.\n');
+          } else if (!stopAllWorkers) {
+            appendJobLog(totalRan ? 'All open rows are done.\n' : 'No open signup row.\n');
+          }
+        } finally {
+          clearAllBookings();
+        }
+      });
+      return json(res, 202, { ok: true });
+    }
+    if (url.pathname === '/api/record' && req.method === 'POST') {
+      if (job) return json(res, 409, { error: 'A job is already running' });
+      const { url: startUrl, name } = await readBody(req);
+      job = { kind: 'record', startedAt: new Date().toISOString() };
+      jobLog = '';
+      runJob(async () => {
+        const { record } = await import('./recorder.js');
+        const f = await record({ url: startUrl || 'https://www.creditstrong.com/', name: name || 'creditstrong' });
+        jobLog += `Recording saved: ${f}\n`;
+      });
+      return json(res, 202, { ok: true });
+    }
+    if (url.pathname === '/api/build' && req.method === 'POST') {
+      if (job) return json(res, 409, { error: 'A job is already running' });
+      const { recording, name, force } = await readBody(req);
+      const recPath = resolveDataPath(recording || '');
+      if (!fs.existsSync(recPath)) return json(res, 400, { error: 'Recording not found' });
+      job = { kind: 'build', startedAt: new Date().toISOString() };
+      jobLog = '';
+      runJob(async () => {
+        const { flowFile, dataFile } = await buildFlowFiles(recPath, {
+          name: name || 'creditstrong',
+          flowsDir: resolveDataPath('flows'),
+          dataDir: resolveDataPath('testdata'),
+          force: !!force,
+        });
+        jobLog += `Flow: ${flowFile}\nData: ${dataFile}\n`;
+      });
+      return json(res, 202, { ok: true });
+    }
+    if (url.pathname === '/api/stop' && req.method === 'POST') {
+      if (job) {
+        job.stopRequested = true;
+        if (job.child) job.child.kill('SIGTERM');
+        const activeCount = job.interrupts instanceof Map ? job.interrupts.size : job.interrupt ? 1 : 0;
+        jobLog +=
+          activeCount > 1
+            ? `\nStop requested. Closing all ${activeCount} active worker browsers and stopping.\n`
+            : '\nStop requested. Closing the current row, then stopping.\n';
+        if (job.interrupts instanceof Map) {
+          const fns = [...job.interrupts.values()];
+          Promise.allSettled(fns.map((fn) => Promise.resolve(fn())));
+        } else if (job.interrupt) {
+          Promise.resolve(job.interrupt()).catch(() => {});
+        }
+      }
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname === '/api/state' && req.method === 'POST') {
+      const prev = loadState();
+      const incoming = await readBody(req);
+      const next = { ...prev, ...incoming };
+      saveState(next);
+      if (incoming && incoming.workingCardWait5m !== undefined) {
+        const wasOn = isWorkingCardWait5mEnabled();
+        const nowOn = setWorkingCardWait5mEnabled(Boolean(incoming.workingCardWait5m));
+        if (job && wasOn !== nowOn) {
+          jobLog += `Working-card 5-min wait toggled ${nowOn ? 'ON (5-minute cooldown active after works)' : 'OFF (instant working-card reuse)'}.\n`;
+        }
+      }
+      if (incoming && incoming.claudeHelperEnabled !== undefined) {
+        const wasAi = isClaudeHelperEnabled();
+        const nowAi = setClaudeHelperEnabled(Boolean(incoming.claudeHelperEnabled));
+        if (job && wasAi !== nowAi) {
+          jobLog += `Claude AI rescue helper toggled ${nowAi ? 'ON' : 'OFF'}.\n`;
+        }
+      }
+      return json(res, 200, {
+        ok: true,
+        workingCardWait5m: isWorkingCardWait5mEnabled(),
+        claude: getClaudeConfigStatus(),
+      });
+    }
+    res.writeHead(404);
+    res.end('Not found');
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `\n  Port ${port} is already in use — another sfbot dashboard is still running.\n` +
+          `  Stop it first (close that terminal or run: taskkill /F /PID <pid> after netstat -ano | findstr :${port})\n` +
+          `  Or start on another port: node bin/sfbot.js dashboard --port ${port + 1}\n`
+      );
+      process.exit(1);
+    }
+    throw err;
+  });
+
+  server.listen(port, host, () => {
+    console.log(`\n  sfbot dashboard → http://localhost:${port}`);
+    console.log(`  Browser: ixBrowser or MostLogin — pick one in the dashboard. Failed signups delete that profile.\n`);
+    console.log(`  On your phone (same Wi‑Fi): http://<this-PC-ip>:${port}\n`);
+  });
+  return server;
+}
+
+function runJob(fn) {
+  (async () => {
+    try {
+      await fn();
+    } catch (e) {
+      jobLog += `\nError: ${e.message}\n`;
+    } finally {
+      clearAllBookings();
+      job = null;
+    }
+  })();
+}

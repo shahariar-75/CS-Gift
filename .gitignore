@@ -1,0 +1,21 @@
+# Private local user data & secrets — NEVER commit to Git
+.env
+.env.*
+!.env.example
+.dashboard-state.json
+.csgift-release.json
+sheets/
+recordings/
+reports/
+testdata/*.json
+!testdata/*.example.json
+config/sheets.json
+*.secrets.enc
+*.bak
+*.tgz
+
+# Dependencies & build outputs
+node_modules/
+dist/
+test/.out/
+test/mailboxes.local.txt

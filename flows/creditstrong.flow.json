@@ -1,0 +1,888 @@
+{
+  "version": 1,
+  "name": "creditstrong",
+  "startUrl": "https://www.creditstrong.com/",
+  "builtFrom": "2026-12-15T13:45:42.925Z",
+  "outcomes": {
+    "failure": [
+      {
+        "urlIncludes": "/Rloc/VerificationFailed",
+        "label": "Identity verification failed"
+      },
+      {
+        "urlIncludes": "/Rloc/TroubleVerifyingIdentity",
+        "label": "Trouble verifying identity (asked to scan ID)"
+      },
+      {
+        "urlIncludes": "/Rloc/TroubleVerifyingInfo",
+        "label": "Trouble verifying info"
+      }
+    ],
+    "success": []
+  },
+  "steps": [
+    {
+      "from": 0,
+      "type": "goto",
+      "url": "https://www.creditstrong.com/"
+    },
+    {
+      "from": 1,
+      "type": "click",
+      "offset": {
+        "x": 191,
+        "y": 29
+      },
+      "target": {
+        "desc": "link \"Start Building Credit\"",
+        "tag": "a",
+        "inputType": null,
+        "selectors": [
+          {
+            "by": "role",
+            "role": "link",
+            "name": "Start Building Credit"
+          },
+          {
+            "by": "text",
+            "value": "Start Building Credit"
+          },
+          {
+            "by": "css",
+            "value": "#main-content > section > section:nth-of-type(1) > div > div > a"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/main[1]/section[1]/section[1]/div[1]/div[1]/a[1]"
+          }
+        ],
+        "rect": {
+          "x": 683,
+          "y": 554,
+          "width": 360,
+          "height": 56
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "color(srgb 0.417961 0.601255 0.327922)",
+          "fontSize": "22.2px",
+          "fontWeight": "700",
+          "borderColor": "rgb(255, 255, 255)",
+          "cursor": "pointer"
+        }
+      }
+    },
+    {
+      "from": 2,
+      "type": "waitForUrl",
+      "url": "https://apply.creditstrong.com/Rloc/Welcome?product_option=revol&utm_source=direct&utm_medium=organic&aff_sub2=creditstrong&zd_client_id=9825abda05ac4f99b19dffdea1b8746f&zd_session_token=&zd_app_userid=&zd_prefix="
+    },
+    {
+      "from": 3,
+      "type": "fill",
+      "var": "email",
+      "target": {
+        "desc": "textbox \"Email Address\"",
+        "tag": "input",
+        "inputType": "text",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-name.input.email"
+          },
+          {
+            "by": "css",
+            "value": "#email"
+          },
+          {
+            "by": "role",
+            "role": "textbox",
+            "name": "Email Address"
+          },
+          {
+            "by": "label",
+            "value": "Email Address"
+          },
+          {
+            "by": "css",
+            "value": "#email"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-name[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[1]/div[1]/div[1]/input[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 381,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(112, 112, 112)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "borderColor": "rgb(221, 221, 221)",
+          "cursor": "text"
+        }
+      }
+    },
+    {
+      "from": 4,
+      "type": "fill",
+      "var": "firstName",
+      "target": {
+        "desc": "textbox \"First Name\"",
+        "tag": "input",
+        "inputType": "text",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-name.input.first-name"
+          },
+          {
+            "by": "css",
+            "value": "#firstName"
+          },
+          {
+            "by": "role",
+            "role": "textbox",
+            "name": "First Name"
+          },
+          {
+            "by": "label",
+            "value": "First Name"
+          },
+          {
+            "by": "css",
+            "value": "#firstName"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-name[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[2]/div[1]/div[1]/input[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 479,
+          "width": 214,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(112, 112, 112)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "borderColor": "rgb(221, 221, 221)",
+          "cursor": "text"
+        }
+      }
+    },
+    {
+      "from": 5,
+      "type": "fill",
+      "var": "lastName",
+      "target": {
+        "desc": "textbox \"Last Name\"",
+        "tag": "input",
+        "inputType": "text",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-name.input.last-name"
+          },
+          {
+            "by": "css",
+            "value": "#lastName"
+          },
+          {
+            "by": "role",
+            "role": "textbox",
+            "name": "Last Name"
+          },
+          {
+            "by": "label",
+            "value": "Last Name"
+          },
+          {
+            "by": "css",
+            "value": "#lastName"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-name[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[2]/div[2]/div[1]/input[1]"
+          }
+        ],
+        "rect": {
+          "x": 1291,
+          "y": 479,
+          "width": 214,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(112, 112, 112)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "borderColor": "rgb(221, 221, 221)",
+          "cursor": "text"
+        }
+      }
+    },
+    {
+      "from": 6,
+      "type": "click",
+      "offset": {
+        "x": 219,
+        "y": 31
+      },
+      "target": {
+        "desc": "button \"Next\"",
+        "tag": "button",
+        "inputType": "submit",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-name.button.next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "role",
+            "role": "button",
+            "name": "Next"
+          },
+          {
+            "by": "text",
+            "value": "Next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-name[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[3]/div[1]/button[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 559,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(107, 189, 68)",
+          "fontSize": "20px",
+          "fontWeight": "500",
+          "borderColor": "rgb(255, 255, 255)",
+          "cursor": "pointer"
+        }
+      }
+    },
+    {
+      "from": 7,
+      "type": "waitForUrl",
+      "url": "https://apply.creditstrong.com/Rloc/DoB"
+    },
+    {
+      "from": 8,
+      "type": "fill",
+      "var": "dateOfBirth",
+      "target": {
+        "desc": "textbox \"Date of Birth\"",
+        "tag": "input",
+        "inputType": "text",
+        "selectors": [
+          {
+            "by": "css",
+            "value": "#dob"
+          },
+          {
+            "by": "role",
+            "role": "textbox",
+            "name": "Date of Birth"
+          },
+          {
+            "by": "label",
+            "value": "Date of Birth"
+          },
+          {
+            "by": "placeholder",
+            "value": "mm/dd/yyyy"
+          },
+          {
+            "by": "css",
+            "value": "#dob"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-dob[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[1]/div[1]/div[1]/p-inputmask[1]/input[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 417,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(112, 112, 112)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "borderColor": "rgb(223, 223, 223)",
+          "cursor": "text"
+        }
+      },
+      "sensitive": true
+    },
+    {
+      "from": 9,
+      "type": "click",
+      "offset": {
+        "x": 176,
+        "y": 39
+      },
+      "target": {
+        "desc": "button \"Next\"",
+        "tag": "button",
+        "inputType": "submit",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-dob.button.next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "role",
+            "role": "button",
+            "name": "Next"
+          },
+          {
+            "by": "text",
+            "value": "Next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-dob[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[2]/div[1]/button[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 512,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(107, 189, 68)",
+          "fontSize": "20px",
+          "fontWeight": "500",
+          "borderColor": "rgb(255, 255, 255)",
+          "cursor": "pointer"
+        }
+      }
+    },
+    {
+      "from": 10,
+      "type": "waitForUrl",
+      "url": "https://apply.creditstrong.com/Rloc/MobilePhone"
+    },
+    {
+      "from": 11,
+      "type": "fill",
+      "var": "phone",
+      "target": {
+        "desc": "textbox \"xxx-xxx-xxxx\"",
+        "tag": "input",
+        "inputType": "text",
+        "selectors": [
+          {
+            "by": "css",
+            "value": "#phone"
+          },
+          {
+            "by": "role",
+            "role": "textbox",
+            "name": "xxx-xxx-xxxx"
+          },
+          {
+            "by": "placeholder",
+            "value": "xxx-xxx-xxxx"
+          },
+          {
+            "by": "css",
+            "value": "#phone"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-phone-number[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[1]/div[1]/div[1]/p-inputmask[1]/input[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 417,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(112, 112, 112)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "borderColor": "rgb(223, 223, 223)",
+          "cursor": "text"
+        }
+      }
+    },
+    {
+      "from": 12,
+      "type": "click",
+      "offset": {
+        "x": 260,
+        "y": 10
+      },
+      "target": {
+        "desc": "button \"Next\"",
+        "tag": "button",
+        "inputType": "submit",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-phone-number.button.next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "role",
+            "role": "button",
+            "name": "Next"
+          },
+          {
+            "by": "text",
+            "value": "Next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-phone-number[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[2]/div[1]/button[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 512,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(107, 189, 68)",
+          "fontSize": "20px",
+          "fontWeight": "500",
+          "borderColor": "rgb(255, 255, 255)",
+          "cursor": "pointer"
+        }
+      }
+    },
+    {
+      "from": 13,
+      "type": "waitForUrl",
+      "url": "https://apply.creditstrong.com/Rloc/Address"
+    },
+    {
+      "from": 15,
+      "type": "fill",
+      "var": "addressLine1",
+      "target": {
+        "desc": "textbox \"Street Address (no P.O. boxes)\"",
+        "tag": "input",
+        "inputType": "text",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-address.input.street-address"
+          },
+          {
+            "by": "css",
+            "value": "#address"
+          },
+          {
+            "by": "role",
+            "role": "textbox",
+            "name": "Street Address (no P.O. boxes)"
+          },
+          {
+            "by": "label",
+            "value": "Street Address (no P.O. boxes)"
+          },
+          {
+            "by": "css",
+            "value": "#address"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-address-business[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[2]/div[1]/div[1]/input[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 671,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(112, 112, 112)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "borderColor": "rgb(230, 230, 230)",
+          "cursor": "text"
+        }
+      }
+    },
+    {
+      "from": 16,
+      "type": "click",
+      "offset": {
+        "x": 140,
+        "y": 26
+      },
+      "target": {
+        "desc": "button \"Next\"",
+        "tag": "button",
+        "inputType": "submit",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-address.button.next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "role",
+            "role": "button",
+            "name": "Next"
+          },
+          {
+            "by": "text",
+            "value": "Next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-address-business[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[4]/div[1]/button[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 852,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(107, 189, 68)",
+          "fontSize": "20px",
+          "fontWeight": "500",
+          "borderColor": "rgb(255, 255, 255)",
+          "cursor": "pointer"
+        }
+      }
+    },
+    {
+      "from": 17,
+      "type": "waitForUrl",
+      "url": "https://apply.creditstrong.com/Rloc/Password"
+    },
+    {
+      "from": 18,
+      "type": "fill",
+      "var": "password",
+      "target": {
+        "desc": "textbox \"Password\"",
+        "tag": "input",
+        "inputType": "text",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-password.input.password"
+          },
+          {
+            "by": "css",
+            "value": "#password"
+          },
+          {
+            "by": "role",
+            "role": "textbox",
+            "name": "Password"
+          },
+          {
+            "by": "label",
+            "value": "Password"
+          },
+          {
+            "by": "css",
+            "value": "#password"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-password-business[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[1]/div[1]/div[1]/div[1]/input[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 417,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(112, 112, 112)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "borderColor": "rgb(221, 221, 221)",
+          "cursor": "text"
+        }
+      },
+      "sensitive": true
+    },
+    {
+      "from": 19,
+      "type": "click",
+      "offset": {
+        "x": 171,
+        "y": 27
+      },
+      "target": {
+        "desc": "button \"Next\"",
+        "tag": "button",
+        "inputType": "submit",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "sign-up-password.button.next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "role",
+            "role": "button",
+            "name": "Next"
+          },
+          {
+            "by": "text",
+            "value": "Next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-sign-up-password-business[1]/div[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/form[1]/div[3]/div[1]/button[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 651,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(107, 189, 68)",
+          "fontSize": "20px",
+          "fontWeight": "500",
+          "borderColor": "rgb(255, 255, 255)",
+          "cursor": "pointer"
+        }
+      }
+    },
+    {
+      "from": 20,
+      "type": "waitForUrl",
+      "url": "https://apply.creditstrong.com/Rloc/Identity"
+    },
+    {
+      "from": 23,
+      "type": "fill",
+      "var": "ssn",
+      "target": {
+        "desc": "textbox \"xxx-xx-xxxx\"",
+        "tag": "input",
+        "inputType": "text",
+        "selectors": [
+          {
+            "by": "role",
+            "role": "textbox",
+            "name": "xxx-xx-xxxx"
+          },
+          {
+            "by": "placeholder",
+            "value": "xxx-xx-xxxx"
+          },
+          {
+            "by": "css",
+            "value": "#ssn > input"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-identity[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[2]/div[1]/form[1]/div[1]/div[1]/div[1]/p-inputmask[1]/input[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 452,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(112, 112, 112)",
+          "backgroundColor": "rgb(255, 255, 255)",
+          "fontSize": "16px",
+          "fontWeight": "600",
+          "borderColor": "rgb(221, 221, 221)",
+          "cursor": "text"
+        }
+      },
+      "sensitive": true
+    },
+    {
+      "from": 24,
+      "type": "click",
+      "offset": {
+        "x": 159,
+        "y": 33
+      },
+      "target": {
+        "desc": "button \"Next\"",
+        "tag": "button",
+        "inputType": "submit",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "identity-rloc.button.next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "role",
+            "role": "button",
+            "name": "Next"
+          },
+          {
+            "by": "text",
+            "value": "Next"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-identity[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[2]/div[1]/form[1]/div[3]/div[1]/button[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 561,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(107, 189, 68)",
+          "fontSize": "20px",
+          "fontWeight": "500",
+          "borderColor": "rgb(255, 255, 255)",
+          "cursor": "pointer"
+        }
+      }
+    },
+    {
+      "from": 25,
+      "type": "waitForUrl",
+      "url": "https://apply.creditstrong.com/Rloc/VerifyInfo"
+    },
+    {
+      "from": 26,
+      "type": "click",
+      "offset": {
+        "x": 173,
+        "y": 27
+      },
+      "target": {
+        "desc": "button \"Confirm\"",
+        "tag": "button",
+        "inputType": "submit",
+        "selectors": [
+          {
+            "by": "testid",
+            "value": "verify-info.button.confirm"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "role",
+            "role": "button",
+            "name": "Confirm"
+          },
+          {
+            "by": "text",
+            "value": "Confirm"
+          },
+          {
+            "by": "css",
+            "value": "#next"
+          },
+          {
+            "by": "xpath",
+            "value": "/html[1]/body[1]/app-root[1]/app-application-section[1]/div[1]/div[1]/div[1]/div[2]/div[1]/app-verify-info[1]/app-page-container[1]/div[1]/div[1]/div[1]/div[1]/div[2]/div[1]/div[2]/div[4]/button[1]"
+          }
+        ],
+        "rect": {
+          "x": 1047,
+          "y": 714,
+          "width": 458,
+          "height": 50
+        },
+        "style": {
+          "color": "rgb(255, 255, 255)",
+          "backgroundColor": "rgb(107, 189, 68)",
+          "fontSize": "20px",
+          "fontWeight": "500",
+          "borderColor": "rgb(255, 255, 255)",
+          "cursor": "pointer"
+        }
+      }
+    }
+  ]
+}

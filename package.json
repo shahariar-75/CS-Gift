@@ -1,0 +1,31 @@
+{
+  "name": "cs-gift",
+  "version": "1.0.0",
+  "description": "CS GIFT automation suite and book-vellum dashboard.",
+  "type": "module",
+  "bin": {
+    "sfbot": "bin/sfbot.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "flows",
+    "sites",
+    "testdata/*.example.json"
+  ],
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "record": "node bin/sfbot.js record https://www.creditstrong.com/ --name creditstrong",
+    "dashboard": "node bin/sfbot.js dashboard",
+    "ship": "node scripts/ship-update.mjs",
+    "build:installer": "powershell -ExecutionPolicy Bypass -File installer/build-installer.ps1",
+    "test:smoke": "node test/smoke.js"
+  },
+  "dependencies": {
+    "jspreadsheet-ce": "^4.15.0",
+    "jsuites": "^5.13.5",
+    "playwright": "^1.49.0"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "email": "example@mail.com",
+  "firstName": "JANE",
+  "lastName": "DOE",
+  "dateOfBirth": "",
+  "phone": "555-010-0000",
+  "addressLine1": "100 Main St, Austin, TX, USA",
+  "password": "",
+  "ssn": ""
+}
