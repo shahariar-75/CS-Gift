@@ -445,21 +445,26 @@
     .hdr-update-badge[hidden] {
       display: none !important;
     }
+    #csKeysModalBackdrop .cs-modal-card {
+      max-width: 486px;
+      max-height: calc(100vh - 34px);
+      overflow-y: auto;
+    }
     .cs-keys-grid {
       display: flex;
       flex-direction: column;
-      gap: 13px;
-      margin-top: 12px;
+      gap: 11px;
+      margin-top: 11px;
     }
     .cs-keys-section {
-      padding: 12px 13px;
+      padding: 11px 13px;
       border-radius: 12px;
       background: rgba(238, 230, 214, 0.46);
       border: 1px solid var(--rule-soft);
       box-shadow: 0 1px 0 rgba(255, 255, 255, 0.72) inset;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
     }
     .cs-keys-sec-head {
       display: flex;
@@ -507,6 +512,11 @@
       border-color: var(--forest-border);
       color: var(--forest);
     }
+    .cs-keys-status-tag.is-warn {
+      background: var(--brass-soft);
+      border-color: var(--brass-border);
+      color: var(--brass);
+    }
     .cs-keys-clear-link {
       border: 1px solid var(--carmine-border);
       background: var(--carmine-soft);
@@ -534,8 +544,14 @@
       padding: 8px 38px 8px 12px;
       background-color: var(--folio-solid);
     }
-    .cs-keys-grid input#inpLokiUser {
+    .cs-keys-grid input#inpLokiUser,
+    .cs-keys-grid input#inpMostLoginUrl {
       padding-right: 12px;
+    }
+    .cs-keys-hint {
+      font: 400 0.71rem/1.35 var(--font-ui);
+      color: var(--ink-500);
+      margin: 0;
     }
     .cs-eye-btn {
       position: absolute;
@@ -4181,6 +4197,39 @@
       <p class="cs-modal-msg">Saved privately on this computer only — never overwritten by software updates.</p>
 
       <div class="cs-keys-grid">
+        <div class="cs-keys-section">
+          <div class="cs-keys-sec-head">
+            <span class="cs-keys-sec-kicker">MostLogin Local API</span>
+            <span class="cs-keys-sec-note">Default URL pre-set for all PCs</span>
+          </div>
+          <div class="cs-keys-row">
+            <div class="cs-keys-lbl-row">
+              <label for="inpMostLoginUrl">Local API URL</label>
+              <span class="cs-keys-status-tag is-set" id="tagMostLoginUrlStatus">Default</span>
+            </div>
+            <input type="text" id="inpMostLoginUrl" value="http://127.0.0.1:30898" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:30898" />
+          </div>
+          <div class="cs-keys-row">
+            <div class="cs-keys-lbl-row">
+              <label for="inpMostLoginKey">MostLogin API Key</label>
+              <span style="display:inline-flex;align-items:center;gap:6px">
+                <span class="cs-keys-status-tag" id="tagMostLoginKeyStatus">Auto</span>
+                <button type="button" class="cs-keys-clear-link" id="btnClearMostLoginKey" hidden>Clear</button>
+              </span>
+            </div>
+            <div class="cs-secret-input-wrap">
+              <input type="password" id="inpMostLoginKey" autocomplete="off" spellcheck="false" placeholder="Auto-detected after clicking API → Authorize in MostLogin…" />
+              <button type="button" class="cs-eye-btn" data-toggle-secret="inpMostLoginKey" title="Show or hide key" aria-label="Show or hide MostLogin API key">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </button>
+            </div>
+            <p class="cs-keys-hint">In MostLogin open <strong>API</strong> (left menu) and click <strong>Authorize</strong> once — CS GIFT reads it automatically, or paste the API Key above.</p>
+          </div>
+        </div>
+
         <div class="cs-keys-section">
           <div class="cs-keys-sec-head">
             <span class="cs-keys-sec-kicker">Claude AI Helper</span>
@@ -8138,6 +8187,14 @@
     /* Local API Keys Modal Controller */
     let clearClaudeKeyPending = false;
     let clearLokiPassPending = false;
+    let clearMostLoginKeyPending = false;
+
+    function isLikelyMostLoginUrl(s) {
+      const v = String(s || '').trim();
+      if (!v) return false;
+      if (/^https?:\/\//i.test(v)) return true;
+      return /^(?:localhost|127(?:\.\d{1,3}){3}|\d{1,3}(?:\.\d{1,3}){3})(?::\d{2,5})?(?:\/.*)?$/i.test(v);
+    }
 
     function closeKeysModal() {
       const bd = $('csKeysModalBackdrop');
@@ -8160,6 +8217,33 @@
 
       clearClaudeKeyPending = false;
       clearLokiPassPending = false;
+      clearMostLoginKeyPending = false;
+
+      const mlUrl = keys.mostLoginUrl || 'http://127.0.0.1:30898';
+      $('inpMostLoginUrl').value = mlUrl;
+      $('tagMostLoginUrlStatus').textContent = mlUrl === 'http://127.0.0.1:30898' ? 'Default' : 'Custom';
+      $('tagMostLoginUrlStatus').classList.add('is-set');
+
+      $('inpMostLoginKey').type = 'password';
+      $('inpMostLoginKey').value = '';
+      const mlTag = $('tagMostLoginKeyStatus');
+      mlTag.classList.remove('is-set', 'is-warn');
+      if (keys.mostLoginManualKeySet) {
+        $('inpMostLoginKey').placeholder = `Saved (${keys.mostLoginKeyPreview || 'configured'}) — paste new key to replace`;
+        mlTag.textContent = 'Saved';
+        mlTag.classList.add('is-set');
+        $('btnClearMostLoginKey').hidden = false;
+      } else if (keys.mostLoginAutoDetected) {
+        $('inpMostLoginKey').placeholder = `Auto-detected (${keys.mostLoginKeyPreview || 'ready'}) — optional override`;
+        mlTag.textContent = 'Auto-detected';
+        mlTag.classList.add('is-set');
+        $('btnClearMostLoginKey').hidden = true;
+      } else {
+        $('inpMostLoginKey').placeholder = 'Click API → Authorize in MostLogin, or paste API Key…';
+        mlTag.textContent = 'Authorize in MostLogin';
+        mlTag.classList.add('is-warn');
+        $('btnClearMostLoginKey').hidden = true;
+      }
 
       $('inpClaudeKey').type = 'password';
       $('inpClaudeKey').value = '';
@@ -8185,7 +8269,7 @@
       bd.hidden = false;
       void bd.offsetWidth;
       bd.classList.add('is-open');
-      setTimeout(() => $('inpClaudeKey').focus(), 30);
+      setTimeout(() => $('inpMostLoginKey').focus(), 30);
     }
 
     $('btnApiKeys').onclick = () => openKeysModal();
@@ -8217,6 +8301,25 @@
       $('tagLokiPassStatus').classList.remove('is-set');
       $('btnClearLokiPass').hidden = true;
     };
+
+    $('btnClearMostLoginKey').onclick = () => {
+      clearMostLoginKeyPending = true;
+      $('inpMostLoginKey').value = '';
+      $('inpMostLoginKey').placeholder = 'Will revert to automatic detection on Save';
+      $('tagMostLoginKeyStatus').textContent = 'Auto on Save';
+      $('tagMostLoginKeyStatus').classList.remove('is-set', 'is-warn');
+      $('btnClearMostLoginKey').hidden = true;
+    };
+
+    /* If user pastes http://127.0.0.1:30898 into MostLogin API Key, move it to Local API URL automatically */
+    $('inpMostLoginKey').addEventListener('input', () => {
+      const raw = $('inpMostLoginKey').value.trim();
+      if (isLikelyMostLoginUrl(raw)) {
+        $('inpMostLoginUrl').value = /^https?:\/\//i.test(raw) ? raw.replace(/\/+$/, '') : `http://${raw.replace(/\/+$/, '')}`;
+        $('inpMostLoginKey').value = '';
+        showBriefSavedPill('Placed URL in Local API URL field', 1600);
+      }
+    });
 
     document.querySelectorAll('[data-toggle-secret]').forEach((eyeBtn) => {
       eyeBtn.addEventListener('click', () => {
@@ -8251,7 +8354,19 @@
     $('csKeysSaveBtn').onclick = async () => {
       const payload = {
         lokiUser: $('inpLokiUser').value.trim(),
+        mostLoginUrl: $('inpMostLoginUrl').value.trim() || 'http://127.0.0.1:30898',
       };
+      const typedMostKey = $('inpMostLoginKey').value.trim();
+      if (typedMostKey) {
+        if (isLikelyMostLoginUrl(typedMostKey)) {
+          payload.mostLoginUrl = typedMostKey;
+        } else {
+          payload.mostLoginKey = typedMostKey;
+        }
+      } else if (clearMostLoginKeyPending) {
+        payload.mostLoginKey = '';
+      }
+
       const typedClaude = $('inpClaudeKey').value.trim();
       if (typedClaude) payload.claudeKey = typedClaude;
       else if (clearClaudeKeyPending) payload.claudeKey = '';

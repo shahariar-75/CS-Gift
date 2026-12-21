@@ -13,56 +13,129 @@ import { resolveProxyForAccount } from './proxy.js';
 
 loadDotEnv();
 
-const DEFAULT_HOST = process.env.MOSTLOGIN_HOST || '127.0.0.1';
-const DEFAULT_PORT = Number(process.env.MOSTLOGIN_PORT || 30898);
+export const DEFAULT_MOSTLOGIN_URL = 'http://127.0.0.1:30898';
 
 function trim(v) {
   return v == null ? '' : String(v).trim();
 }
 
-function baseUrl() {
-  return `http://${DEFAULT_HOST}:${DEFAULT_PORT}`;
+export function isMostLoginEndpointUrl(val) {
+  const s = trim(val);
+  if (!s) return false;
+  if (/^https?:\/\//i.test(s)) return true;
+  return /^(?:localhost|127(?:\.\d{1,3}){3}|\d{1,3}(?:\.\d{1,3}){3})(?::\d{2,5})?(?:\/.*)?$/i.test(s);
 }
 
-function dbPath() {
-  if (process.env.MOSTLOGIN_DB) return process.env.MOSTLOGIN_DB;
-  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
-  return path.join(appData, 'MostLogin', 'db.sqlite');
+export function normalizeMostLoginUrl(raw) {
+  let s = trim(raw);
+  if (!s) return DEFAULT_MOSTLOGIN_URL;
+  if (!/^https?:\/\//i.test(s)) s = `http://${s}`;
+  try {
+    const u = new URL(s);
+    const proto = u.protocol === 'https:' ? 'https:' : 'http:';
+    const host = u.hostname || '127.0.0.1';
+    const port = u.port || '30898';
+    return `${proto}//${host}:${port}`;
+  } catch {
+    return DEFAULT_MOSTLOGIN_URL;
+  }
 }
 
-function queryMostLoginSqlite(runFn) {
-  const p = dbPath();
-  if (!fs.existsSync(p)) return null;
+function candidateDbPaths() {
+  const explicitDb = trim(process.env.MOSTLOGIN_DB);
+  if (explicitDb) {
+    const norm = path.resolve(explicitDb);
+    return fs.existsSync(norm) ? [norm] : [];
+  }
+  const home = os.homedir();
+  const roaming = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+  const local = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const rawList = [
+    path.join(roaming, 'MostLogin', 'db.sqlite'),
+    path.join(home, 'AppData', 'Roaming', 'MostLogin', 'db.sqlite'),
+    path.join(local, 'MostLogin', 'db.sqlite'),
+    path.join(home, 'AppData', 'Local', 'MostLogin', 'db.sqlite'),
+  ].filter(Boolean);
+  const seen = new Set();
+  const existing = [];
+  for (const p of rawList) {
+    const norm = path.resolve(p);
+    const key = norm.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (fs.existsSync(norm)) existing.push(norm);
+  }
+  return existing;
+}
+
+function querySingleMostLoginDb(p, runFn) {
+  const hasWal = fs.existsSync(`${p}-wal`);
   try {
     const db = new DatabaseSync(p, { readOnly: true });
     try {
-      return runFn(db);
+      const res = runFn(db);
+      if (res != null && res !== '' && !(Array.isArray(res) && res.length === 0)) {
+        return res;
+      }
+      if (!hasWal) return res;
     } finally {
       db.close();
     }
   } catch {
-    /* Fallback to a short-lived temp copy if MostLogin currently holds an exclusive/WAL lock on db.sqlite */
-    const snap = path.join(os.tmpdir(), `csgift-ml-${process.pid}-${Date.now()}.sqlite`);
+    /* Fall through to isolated temp snapshot replay */
+  }
+
+  /* Isolated temp snapshot (without readOnly flag on temp copy so SQLite replays uncheckpointed -wal frames cleanly) */
+  const snap = path.join(os.tmpdir(), `csgift-ml-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.sqlite`);
+  try {
+    fs.copyFileSync(p, snap);
+    if (hasWal) fs.copyFileSync(`${p}-wal`, `${snap}-wal`);
+    const db2 = new DatabaseSync(snap);
     try {
-      fs.copyFileSync(p, snap);
-      if (fs.existsSync(`${p}-wal`)) fs.copyFileSync(`${p}-wal`, `${snap}-wal`);
-      const db2 = new DatabaseSync(snap, { readOnly: true });
-      try {
-        return runFn(db2);
-      } finally {
-        db2.close();
-      }
-    } catch {
-      return null;
+      return runFn(db2);
     } finally {
-      try { fs.rmSync(snap, { force: true }); } catch {}
-      try { fs.rmSync(`${snap}-wal`, { force: true }); } catch {}
+      db2.close();
+    }
+  } catch {
+    return null;
+  } finally {
+    try { fs.rmSync(snap, { force: true }); } catch {}
+    try { fs.rmSync(`${snap}-wal`, { force: true }); } catch {}
+    try { fs.rmSync(`${snap}-shm`, { force: true }); } catch {}
+  }
+}
+
+function queryMostLoginSqlite(runFn) {
+  for (const p of candidateDbPaths()) {
+    const res = querySingleMostLoginDb(p, runFn);
+    if (res != null && res !== '' && !(Array.isArray(res) && res.length === 0)) {
+      return res;
     }
   }
+  return null;
+}
+
+function parseSqliteSettingValue(raw) {
+  if (raw == null) return '';
+  const str = String(raw).trim();
+  if (!str) return '';
+  try {
+    const parsed = JSON.parse(str);
+    if (typeof parsed === 'string' || typeof parsed === 'number') {
+      return String(parsed).trim();
+    }
+  } catch {
+    /* Plain unquoted value in client_settings */
+  }
+  return str.replace(/^["']|["']$/g, '').trim();
 }
 
 let cachedApiKey = '';
 let cachedApiKeyAt = 0;
+let cachedAutoKey = '';
+let cachedAutoKeyAt = 0;
+let cachedSqlitePort = 0;
+let cachedSqlitePortAt = 0;
 let cachedCoreVersions = null;
 let cachedCoreVersionsAt = 0;
 let cachedFolderId = '';
@@ -70,24 +143,116 @@ let cachedFolderIdAt = 0;
 let cachedReachableAt = 0;
 let inflightFolderPromise = null;
 
-export function mostLoginApiKey({ forceRefresh = false } = {}) {
-  const fromEnv = trim(process.env.MOSTLOGIN_API_KEY);
-  if (fromEnv) return fromEnv;
-  if (!forceRefresh && cachedApiKey && Date.now() - cachedApiKeyAt < 60_000) {
-    return cachedApiKey;
+export function resetMostLoginCache() {
+  cachedApiKey = '';
+  cachedApiKeyAt = 0;
+  cachedAutoKey = '';
+  cachedAutoKeyAt = 0;
+  cachedSqlitePort = 0;
+  cachedSqlitePortAt = 0;
+  cachedFolderId = '';
+  cachedFolderIdAt = 0;
+  cachedReachableAt = 0;
+}
+
+function readSqliteLocalPort({ forceRefresh = false } = {}) {
+  if (!forceRefresh && cachedSqlitePort && Date.now() - cachedSqlitePortAt < 60_000) {
+    return cachedSqlitePort;
   }
   try {
     const row = queryMostLoginSqlite((db) =>
-      db.prepare("SELECT value FROM client_settings WHERE key = 'apiKey'").get()
+      db.prepare("SELECT value FROM client_settings WHERE LOWER(key) = 'localserverport' LIMIT 1").get()
     );
-    if (!row?.value) return '';
-    const parsed = JSON.parse(row.value);
-    cachedApiKey = trim(parsed);
+    const n = Number(parseSqliteSettingValue(row?.value));
+    if (Number.isInteger(n) && n >= 1024 && n <= 65535) {
+      cachedSqlitePort = n;
+      cachedSqlitePortAt = Date.now();
+      return n;
+    }
+  } catch {}
+  return 0;
+}
+
+export function mostLoginBaseUrl({ forceRefresh = false } = {}) {
+  loadDotEnv();
+  const explicitUrl = trim(process.env.MOSTLOGIN_URL);
+  if (explicitUrl) return normalizeMostLoginUrl(explicitUrl);
+
+  const rawKeyEnv = trim(process.env.MOSTLOGIN_API_KEY);
+  if (rawKeyEnv && isMostLoginEndpointUrl(rawKeyEnv)) {
+    return normalizeMostLoginUrl(rawKeyEnv);
+  }
+
+  const hostEnv = trim(process.env.MOSTLOGIN_HOST);
+  const portEnv = Number(process.env.MOSTLOGIN_PORT);
+  if (hostEnv || (Number.isInteger(portEnv) && portEnv > 0)) {
+    const host = hostEnv || '127.0.0.1';
+    const port = Number.isInteger(portEnv) && portEnv > 0 ? portEnv : 30898;
+    return `http://${host}:${port}`;
+  }
+
+  const dbPort = readSqliteLocalPort({ forceRefresh });
+  if (dbPort) return `http://127.0.0.1:${dbPort}`;
+  return DEFAULT_MOSTLOGIN_URL;
+}
+
+function baseUrl() {
+  return mostLoginBaseUrl();
+}
+
+export function readAutoDetectedMostLoginKey({ forceRefresh = false } = {}) {
+  if (!forceRefresh && cachedAutoKey && Date.now() - cachedAutoKeyAt < 12_000) {
+    return cachedAutoKey;
+  }
+  try {
+    const row = queryMostLoginSqlite((db) =>
+      db
+        .prepare(
+          "SELECT value FROM client_settings WHERE LOWER(key) IN ('apikey', 'api_key', 'localapikey', 'local_api_key') LIMIT 1"
+        )
+        .get()
+    );
+    const val = parseSqliteSettingValue(row?.value);
+    if (val && !isMostLoginEndpointUrl(val)) {
+      cachedAutoKey = val;
+      cachedAutoKeyAt = Date.now();
+      return val;
+    }
+  } catch {}
+  if (forceRefresh) {
+    cachedAutoKey = '';
+    cachedAutoKeyAt = 0;
+  }
+  return '';
+}
+
+export function mostLoginApiKey({ forceRefresh = false } = {}) {
+  loadDotEnv();
+  const fromEnv = trim(process.env.MOSTLOGIN_API_KEY);
+  if (fromEnv && !isMostLoginEndpointUrl(fromEnv)) return fromEnv;
+  if (!forceRefresh && cachedApiKey && Date.now() - cachedApiKeyAt < 60_000) {
+    return cachedApiKey;
+  }
+  const autoKey = readAutoDetectedMostLoginKey({ forceRefresh });
+  if (autoKey) {
+    cachedApiKey = autoKey;
     cachedApiKeyAt = Date.now();
     return cachedApiKey;
-  } catch {
-    return '';
   }
+  return '';
+}
+
+export function getMostLoginKeyStatus({ forceRefresh = false } = {}) {
+  loadDotEnv();
+  const rawEnv = trim(process.env.MOSTLOGIN_API_KEY);
+  const manualKey = rawEnv && !isMostLoginEndpointUrl(rawEnv) ? rawEnv : '';
+  const autoKey = readAutoDetectedMostLoginKey({ forceRefresh });
+  return {
+    apiUrl: mostLoginBaseUrl({ forceRefresh }),
+    manualKey,
+    autoKey,
+    dbFound: candidateDbPaths().length > 0,
+  };
 }
 
 function installedCoreVersions() {
@@ -177,20 +342,20 @@ async function scheduleMostLoginCall(apiPath, fn) {
 
 export async function post(apiPath, body = {}, { timeoutMs = 120_000 } = {}) {
   let key = mostLoginApiKey();
-  if (!key) {
-    throw new Error(
-      'MostLogin API key is missing. In MostLogin open Local API and choose Authorize, then try again.'
-    );
-  }
+  if (!key) key = mostLoginApiKey({ forceRefresh: true });
+  let retriedFreshKey = false;
   for (let attempt = 0; attempt < 6; attempt++) {
     try {
       return await scheduleMostLoginCall(apiPath, async () => {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), timeoutMs);
         try {
-          const res = await fetch(`${baseUrl()}${apiPath}`, {
+          const endpoint = baseUrl();
+          const headers = { 'content-type': 'application/json' };
+          if (key) headers.authorization = key;
+          const res = await fetch(`${endpoint}${apiPath}`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json', authorization: key },
+            headers,
             body: JSON.stringify(body ?? {}),
             signal: ctrl.signal,
           });
@@ -203,11 +368,30 @@ export async function post(apiPath, body = {}, { timeoutMs = 120_000 } = {}) {
               json = { message: text };
             }
           }
-          if (res.status === 401) {
+          const missingAuthHeader =
+            res.status === 400 && /required property\s+'authorization'|invalid api key/i.test(text);
+          if (res.status === 401 || missingAuthHeader) {
             cachedApiKey = '';
             cachedApiKeyAt = 0;
-            key = mostLoginApiKey({ forceRefresh: true }) || key;
-            throw new Error('MostLogin rejected the API key. In MostLogin open Local API and authorize again.');
+            const refreshed = mostLoginApiKey({ forceRefresh: true });
+            if (!retriedFreshKey && refreshed && refreshed !== key) {
+              key = refreshed;
+              retriedFreshKey = true;
+              const retryErr = new Error('RETRY_FRESH_MOSTLOGIN_KEY');
+              retryErr.retryFreshKey = true;
+              throw retryErr;
+            }
+            const manualEnv = trim(process.env.MOSTLOGIN_API_KEY);
+            const hasManualKey = Boolean(manualEnv && !isMostLoginEndpointUrl(manualEnv));
+            const authMsg = !key
+              ? `MostLogin Local API (${endpoint}) requires an API Key: open MostLogin → API (left sidebar) → click Authorize, or paste the API Key into CS GIFT → Keys.`
+              : hasManualKey
+                ? `MostLogin rejected the API Key saved in CS GIFT → Keys. Open CS GIFT → Keys and clear MostLogin API Key (for automatic detection) or paste the current key from MostLogin → API.`
+                : `MostLogin rejected the Local API Key at ${endpoint}. Open MostLogin → API (left sidebar), click Authorize again, then retry.`;
+            const authErr = new Error(authMsg);
+            authErr.status = 401;
+            authErr.isAuthError = true;
+            throw authErr;
           }
           if (res.status >= 400) {
             const message = json?.message || json?.error || text || 'unknown error';
@@ -224,6 +408,9 @@ export async function post(apiPath, body = {}, { timeoutMs = 120_000 } = {}) {
         }
       });
     } catch (err) {
+      if (err?.retryFreshKey) {
+        continue;
+      }
       const rateLimited =
         err?.status === 429 || /frequent requests|try again later|too many/i.test(String(err?.message || ''));
       if (rateLimited && attempt < 5) {
@@ -257,16 +444,28 @@ async function fetchAndCacheFolderId({ timeoutMs = 15_000 } = {}) {
   return inflightFolderPromise;
 }
 
-export async function mostLoginApiReachable() {
-  if (!mostLoginApiKey()) return false;
+export async function ensureMostLoginReady() {
   if (cachedReachableAt && Date.now() - cachedReachableAt < 15_000) {
     return true;
   }
   try {
-    await fetchAndCacheFolderId({ timeoutMs: 5000 });
+    await fetchAndCacheFolderId({ timeoutMs: 6000 });
+    return true;
+  } catch (err) {
+    cachedReachableAt = 0;
+    if (err?.isAuthError) throw err;
+    const endpoint = baseUrl();
+    throw new Error(
+      `MostLogin Local API is not reachable at ${endpoint}. Open MostLogin, stay logged in, and make sure Local API is enabled.`
+    );
+  }
+}
+
+export async function mostLoginApiReachable() {
+  try {
+    await ensureMostLoginReady();
     return true;
   } catch {
-    cachedReachableAt = 0;
     return false;
   }
 }

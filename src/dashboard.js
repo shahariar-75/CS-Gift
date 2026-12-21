@@ -56,6 +56,7 @@ import {
 import { run } from './runner.js';
 import { DEFAULT_FAILED_PAYMENT_TRIALS, DEFAULT_PLAN_CARD_TRIALS, normalizeTrialLimit } from './checkout.js';
 import { deleteAutomationProfile } from './browser.js';
+import { getMostLoginKeyStatus, resetMostLoginCache } from './mostlogin.js';
 
 loadDotEnv();
 if (String(process.env.SFBOT_BROWSER || '').toLowerCase() === 'chrome') {
@@ -161,7 +162,7 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
           : null,
         bookings: getBookingSnapshot(),
         claude: getClaudeConfigStatus(),
-        apiKeys: getApiKeysMaskedStatus(),
+        apiKeys: getApiKeysMaskedStatus(getMostLoginKeyStatus()),
         release: getInstalledReleaseInfo(),
         updating: isUpdateInFlight(),
         log: jobLog.slice(-12000),
@@ -221,7 +222,10 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
       }
     }
     if (url.pathname === '/api/keys' && req.method === 'GET') {
-      return json(res, 200, { apiKeys: getApiKeysMaskedStatus(), claude: getClaudeConfigStatus() });
+      return json(res, 200, {
+        apiKeys: getApiKeysMaskedStatus(getMostLoginKeyStatus({ forceRefresh: true })),
+        claude: getClaudeConfigStatus(),
+      });
     }
     if (url.pathname === '/api/keys' && req.method === 'POST') {
       const body = await readBody(req);
@@ -229,7 +233,12 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
       if (body.claudeKey !== undefined) payload.claudeKey = body.claudeKey;
       if (body.lokiUser !== undefined) payload.lokiUser = body.lokiUser;
       if (body.lokiPass !== undefined) payload.lokiPass = body.lokiPass;
-      const apiKeys = updateEnvApiKeys(payload);
+      if (body.mostLoginUrl !== undefined) payload.mostLoginUrl = body.mostLoginUrl;
+      if (body.mostLoginKey !== undefined) payload.mostLoginKey = body.mostLoginKey;
+      resetMostLoginCache();
+      const mlInfo = getMostLoginKeyStatus({ forceRefresh: true });
+      const apiKeys = updateEnvApiKeys(payload, mlInfo);
+      resetMostLoginCache();
       return json(res, 200, { ok: true, apiKeys, claude: getClaudeConfigStatus() });
     }
     if (url.pathname === '/api/sheets' && req.method === 'GET') {

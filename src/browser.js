@@ -12,8 +12,7 @@ import {
   closeMostLoginProfile,
   createMostLoginProfile,
   deleteMostLoginProfile,
-  mostLoginApiKey,
-  mostLoginApiReachable,
+  ensureMostLoginReady,
   openMostLoginProfile,
 } from './mostlogin.js';
 
@@ -137,16 +136,7 @@ export async function launchBrowser({
 
   const forceSheetProfile = !!(sheetContext && data);
   if (mode === 'mostlogin') {
-    if (!mostLoginApiKey()) {
-      throw new Error('MostLogin API key is missing. In MostLogin open Local API and choose Authorize, then try again.');
-    }
-    if (!(await mostLoginApiReachable())) {
-      throw new Error(
-        'MostLogin Local API is not reachable at 127.0.0.1:' +
-          (process.env.MOSTLOGIN_PORT || 30898) +
-          '. Open MostLogin, stay logged in, and turn on Local API.'
-      );
-    }
+    await ensureMostLoginReady();
     blog('sfbot: MostLogin Local API OK — launching profile.', onLog);
   } else if (!(await ixApiReachable())) {
     throw new Error(

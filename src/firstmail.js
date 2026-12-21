@@ -62,17 +62,58 @@ function normalizeLokiUserAndPass(rawUser, rawPass) {
   return { lokiUser: u, lokiPass: p };
 }
 
-export function getApiKeysMaskedStatus() {
+const DEFAULT_MOSTLOGIN_URL = 'http://127.0.0.1:30898';
+
+function isEndpointUrlLike(val) {
+  const s = String(val ?? '').trim();
+  if (!s) return false;
+  if (/^https?:\/\//i.test(s)) return true;
+  return /^(?:localhost|127(?:\.\d{1,3}){3}|\d{1,3}(?:\.\d{1,3}){3})(?::\d{2,5})?(?:\/.*)?$/i.test(s);
+}
+
+function normalizeEndpointUrl(raw) {
+  let s = String(raw ?? '').trim();
+  if (!s) return DEFAULT_MOSTLOGIN_URL;
+  if (!/^https?:\/\//i.test(s)) s = `http://${s}`;
+  try {
+    const u = new URL(s);
+    const proto = u.protocol === 'https:' ? 'https:' : 'http:';
+    const host = u.hostname || '127.0.0.1';
+    const port = u.port || '30898';
+    return `${proto}//${host}:${port}`;
+  } catch {
+    return DEFAULT_MOSTLOGIN_URL;
+  }
+}
+
+export function getApiKeysMaskedStatus(mostLoginInfo = {}) {
   loadDotEnv();
   const claudeToken = String(process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY || '').trim();
   const lokiUser = String(process.env.LOKI_PROXY_USER || '').trim();
   const lokiPass = String(process.env.LOKI_PROXY_PASSWORD || '').trim();
+
+  const rawMostKey = String(process.env.MOSTLOGIN_API_KEY || '').trim();
+  const manualMostKey = rawMostKey && !isEndpointUrlLike(rawMostKey) ? rawMostKey : '';
+  const autoMostKey = String(mostLoginInfo?.autoKey || '').trim();
+  const effectiveMostKey = manualMostKey || autoMostKey;
+  const rawMostUrl =
+    String(process.env.MOSTLOGIN_URL || '').trim() ||
+    (isEndpointUrlLike(rawMostKey) ? rawMostKey : '') ||
+    String(mostLoginInfo?.apiUrl || '').trim() ||
+    DEFAULT_MOSTLOGIN_URL;
+  const mostLoginUrl = normalizeEndpointUrl(rawMostUrl);
+
   return {
     claudeKeySet: Boolean(claudeToken),
     claudeKeyPreview: maskSecretPreview(claudeToken),
     lokiUser,
     lokiPassSet: Boolean(lokiPass),
     lokiPassPreview: maskSecretPreview(lokiPass),
+    mostLoginUrl,
+    mostLoginKeySet: Boolean(effectiveMostKey),
+    mostLoginManualKeySet: Boolean(manualMostKey),
+    mostLoginAutoDetected: Boolean(!manualMostKey && autoMostKey),
+    mostLoginKeyPreview: maskSecretPreview(effectiveMostKey),
   };
 }
 
@@ -80,16 +121,34 @@ export function getApiKeysMaskedStatus() {
  * Updates editable API keys in DATA_ROOT/.env without echoing secrets or disturbing other keys.
  * Pass `undefined` for any field to leave its existing value unchanged; pass `""` to clear it.
  */
-export function updateEnvApiKeys({ claudeKey, lokiUser, lokiPass } = {}) {
+export function updateEnvApiKeys({ claudeKey, lokiUser, lokiPass, mostLoginUrl, mostLoginKey } = {}, mostLoginInfo = {}) {
   loadDotEnv();
   const file = resolveDataPath('.env');
   ensureDir(path.dirname(file));
   const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/) : [];
 
   const updates = new Map();
-  /* Always ensure default Claude endpoint is set silently behind the scenes */
+  /* Always ensure default Claude & MostLogin endpoints are set cleanly */
   if (!process.env.ANTHROPIC_BASE_URL) {
     updates.set('ANTHROPIC_BASE_URL', 'https://api.fableaiapi.com');
+  }
+  if (!process.env.MOSTLOGIN_URL && mostLoginUrl === undefined) {
+    updates.set('MOSTLOGIN_URL', DEFAULT_MOSTLOGIN_URL);
+  }
+  if (mostLoginUrl !== undefined) {
+    updates.set('MOSTLOGIN_URL', normalizeEndpointUrl(mostLoginUrl));
+  }
+  if (mostLoginKey !== undefined) {
+    const mk = String(mostLoginKey).trim();
+    if (mk && isEndpointUrlLike(mk)) {
+      /* User pasted http://127.0.0.1:30898 into the API key field — store it as the URL instead of corrupting the key */
+      updates.set('MOSTLOGIN_URL', normalizeEndpointUrl(mk));
+      if (isEndpointUrlLike(process.env.MOSTLOGIN_API_KEY || '')) {
+        updates.set('MOSTLOGIN_API_KEY', '');
+      }
+    } else {
+      updates.set('MOSTLOGIN_API_KEY', mk);
+    }
   }
   if (claudeKey !== undefined) {
     updates.set('ANTHROPIC_AUTH_TOKEN', String(claudeKey).trim());
@@ -130,7 +189,7 @@ export function updateEnvApiKeys({ claudeKey, lokiUser, lokiPass } = {}) {
 
   const cleanContent = nextLines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
   fs.writeFileSync(file, cleanContent, 'utf8');
-  return getApiKeysMaskedStatus();
+  return getApiKeysMaskedStatus(mostLoginInfo);
 }
 
 export function getFirstmailApiKey() {
