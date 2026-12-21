@@ -545,6 +545,7 @@
       background-color: var(--folio-solid);
     }
     .cs-keys-grid input#inpLokiUser,
+    .cs-keys-grid input#inpProxyShareUser,
     .cs-keys-grid input#inpMostLoginUrl {
       padding-right: 12px;
     }
@@ -552,6 +553,47 @@
       font: 400 0.71rem/1.35 var(--font-ui);
       color: var(--ink-500);
       margin: 0;
+    }
+
+    /* Segmented Provider Toggle (LokiProxy vs ProxyShare) on Dashboard & Keys Modal */
+    .proxy-seg-switch {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 999px;
+      background: rgba(29, 25, 21, 0.075);
+      border: 1px solid var(--rule-mid);
+      box-shadow: 0 1px 1px rgba(29, 25, 21, 0.05) inset;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .proxy-seg-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-600);
+      font: 600 0.71rem/1 var(--font-ui);
+      padding: 5px 10px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+      white-space: nowrap;
+    }
+    .proxy-seg-btn:hover {
+      color: var(--ink-900);
+    }
+    .proxy-seg-btn.is-active {
+      background: var(--forest);
+      border-color: var(--forest-hover);
+      color: #FCF9F2;
+      box-shadow: 0 1px 3px rgba(29, 25, 21, 0.18);
+    }
+    .proxy-seg-btn:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 2px rgba(29, 91, 67, 0.24);
+    }
+    .proxy-provider-pane[hidden] {
+      display: none !important;
     }
 
     /* New Sheet Category Selector Modal */
@@ -3697,6 +3739,19 @@
             </div>
           </div>
 
+          <div class="card-wait-toggle-bar is-on" id="proxyProviderBar" title="Choose which residential proxy service to use when a sheet row's proxy cell is blank">
+            <div class="card-wait-copy">
+              <span class="card-wait-title">Auto-proxy provider</span>
+              <span class="card-wait-sub" id="proxyProviderSub">LokiProxy active — US city &amp; state sticky residential</span>
+            </div>
+            <div class="card-wait-right">
+              <div class="proxy-seg-switch" role="radiogroup" aria-label="Auto-proxy provider">
+                <button type="button" class="proxy-seg-btn is-active" id="btnDashProvLoki" data-proxy-prov="loki" role="radio" aria-checked="true">LokiProxy</button>
+                <button type="button" class="proxy-seg-btn" id="btnDashProvProxyShare" data-proxy-prov="proxyshare" role="radio" aria-checked="false">ProxyShare</button>
+              </div>
+            </div>
+          </div>
+
           <div class="card-wait-toggle-bar" id="workingCardWaitBar" title="Toggle 5-minute cooldown between reuses of a working card (can be switched anytime, even while running)">
             <div class="card-wait-copy">
               <span class="card-wait-title">5-min working card wait</span>
@@ -4384,34 +4439,74 @@
         </div>
 
         <div class="cs-keys-section">
-          <div class="cs-keys-sec-head">
-            <span class="cs-keys-sec-kicker">Loki Proxy</span>
-            <span class="cs-keys-sec-note">Used when sheet proxy cell is blank</span>
-          </div>
-          <div class="cs-keys-row">
-            <div class="cs-keys-lbl-row">
-              <label for="inpLokiUser">Loki Proxy Username</label>
+          <div class="cs-keys-sec-head" style="align-items:center">
+            <div style="display:flex;flex-direction:column;gap:2px">
+              <span class="cs-keys-sec-kicker">Auto-Proxy Provider</span>
+              <span class="cs-keys-sec-note">Used when sheet proxy cell is blank</span>
             </div>
-            <input type="text" id="inpLokiUser" autocomplete="off" spellcheck="false" placeholder="Paste Loki username (or full proxy line)…" />
+            <div class="proxy-seg-switch" role="radiogroup" aria-label="Select active auto-proxy provider">
+              <button type="button" class="proxy-seg-btn is-active" id="btnModalProvLoki" data-modal-proxy-prov="loki" role="radio" aria-checked="true">LokiProxy</button>
+              <button type="button" class="proxy-seg-btn" id="btnModalProvProxyShare" data-modal-proxy-prov="proxyshare" role="radio" aria-checked="false">ProxyShare</button>
+            </div>
           </div>
 
-          <div class="cs-keys-row">
-            <div class="cs-keys-lbl-row">
-              <label for="inpLokiPass">Loki Proxy Password</label>
-              <span style="display:inline-flex;align-items:center;gap:6px">
-                <span class="cs-keys-status-tag" id="tagLokiPassStatus">Blank</span>
-                <button type="button" class="cs-keys-clear-link" id="btnClearLokiPass" hidden>Clear</button>
-              </span>
+          <!-- LokiProxy Credentials Pane -->
+          <div class="proxy-provider-pane" id="paneKeysLoki" style="display:flex;flex-direction:column;gap:10px">
+            <div class="cs-keys-row">
+              <div class="cs-keys-lbl-row">
+                <label for="inpLokiUser">Loki Proxy Username</label>
+              </div>
+              <input type="text" id="inpLokiUser" autocomplete="off" spellcheck="false" placeholder="Paste Loki username (or full proxy line)…" />
             </div>
-            <div class="cs-secret-input-wrap">
-              <input type="password" id="inpLokiPass" autocomplete="off" spellcheck="false" placeholder="Paste Loki proxy password…" />
-              <button type="button" class="cs-eye-btn" data-toggle-secret="inpLokiPass" title="Show or hide password" aria-label="Show or hide Loki proxy password">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
-              </button>
+
+            <div class="cs-keys-row">
+              <div class="cs-keys-lbl-row">
+                <label for="inpLokiPass">Loki Proxy Password</label>
+                <span style="display:inline-flex;align-items:center;gap:6px">
+                  <span class="cs-keys-status-tag" id="tagLokiPassStatus">Blank</span>
+                  <button type="button" class="cs-keys-clear-link" id="btnClearLokiPass" hidden>Clear</button>
+                </span>
+              </div>
+              <div class="cs-secret-input-wrap">
+                <input type="password" id="inpLokiPass" autocomplete="off" spellcheck="false" placeholder="Paste Loki proxy password…" />
+                <button type="button" class="cs-eye-btn" data-toggle-secret="inpLokiPass" title="Show or hide password" aria-label="Show or hide Loki proxy password">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </button>
+              </div>
             </div>
+          </div>
+
+          <!-- ProxyShare Credentials Pane -->
+          <div class="proxy-provider-pane" id="paneKeysProxyShare" hidden style="display:flex;flex-direction:column;gap:10px">
+            <div class="cs-keys-row">
+              <div class="cs-keys-lbl-row">
+                <label for="inpProxyShareUser">ProxyShare Username</label>
+              </div>
+              <input type="text" id="inpProxyShareUser" autocomplete="off" spellcheck="false" placeholder="Paste ps-… username (or full proxy line / API key)…" />
+            </div>
+
+            <div class="cs-keys-row">
+              <div class="cs-keys-lbl-row">
+                <label for="inpProxySharePass">ProxyShare Password</label>
+                <span style="display:inline-flex;align-items:center;gap:6px">
+                  <span class="cs-keys-status-tag" id="tagProxySharePassStatus">Blank</span>
+                  <button type="button" class="cs-keys-clear-link" id="btnClearProxySharePass" hidden>Clear</button>
+                </span>
+              </div>
+              <div class="cs-secret-input-wrap">
+                <input type="password" id="inpProxySharePass" autocomplete="off" spellcheck="false" placeholder="Paste ProxyShare password…" />
+                <button type="button" class="cs-eye-btn" data-toggle-secret="inpProxySharePass" title="Show or hide password" aria-label="Show or hide ProxyShare password">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <p class="cs-keys-hint">From ProxyShare → Endpoint Generator (<code>ps-…</code> username &amp; password), or paste your <code>sk-…</code> API key to auto-import.</p>
           </div>
         </div>
       </div>
@@ -5316,6 +5411,40 @@
     let workingCardWait5m = false;
     let claudeHelperEnabled = true;
     let claudeConfigured = true;
+    let proxyProvider = 'loki';
+    let lokiProxyConfigured = false;
+    let proxyShareConfigured = false;
+    let lastProxyProviderToggleAt = 0;
+
+    function syncProxyProviderUi() {
+      const isPs = proxyProvider === 'proxyshare';
+      const activeReady = isPs ? proxyShareConfigured : lokiProxyConfigured;
+      const bar = $('proxyProviderBar');
+      const sub = $('proxyProviderSub');
+      const bLoki = $('btnDashProvLoki');
+      const bPs = $('btnDashProvProxyShare');
+
+      if (bar) bar.classList.toggle('is-on', activeReady);
+      if (bLoki) {
+        bLoki.classList.toggle('is-active', !isPs);
+        bLoki.setAttribute('aria-checked', !isPs ? 'true' : 'false');
+      }
+      if (bPs) {
+        bPs.classList.toggle('is-active', isPs);
+        bPs.setAttribute('aria-checked', isPs ? 'true' : 'false');
+      }
+      if (sub) {
+        if (isPs) {
+          sub.textContent = proxyShareConfigured
+            ? 'ProxyShare active — US city & state sticky residential (auto state fallback)'
+            : 'ProxyShare selected — click Keys in top bar to add ProxyShare credentials';
+        } else {
+          sub.textContent = lokiProxyConfigured
+            ? 'LokiProxy active — US city & state sticky residential'
+            : 'LokiProxy selected — click Keys in top bar to add Loki credentials';
+        }
+      }
+    }
 
     function syncWorkingCardWaitUi() {
       const bar = $('workingCardWaitBar');
@@ -5366,6 +5495,7 @@
         failedPaymentTrials: clampTrialCount($('failedPaymentTrials')?.value, 2),
         workingCardWait5m,
         claudeHelperEnabled,
+        proxyProvider,
       });
     }
 
@@ -6837,7 +6967,28 @@
         if (st.claude) claudeConfigured = Boolean(st.claude.configured);
         claudeHelperEnabled = st.state.claudeHelperEnabled !== false;
         syncClaudeHelperUi();
+        if (st.proxy) {
+          proxyProvider = st.proxy.provider === 'proxyshare' ? 'proxyshare' : 'loki';
+          lokiProxyConfigured = Boolean(st.proxy.lokiConfigured);
+          proxyShareConfigured = Boolean(st.proxy.proxyShareConfigured);
+          syncProxyProviderUi();
+        }
       } else {
+        if (st.proxy && Date.now() - lastProxyProviderToggleAt > 2000) {
+          const nextProv = st.proxy.provider === 'proxyshare' ? 'proxyshare' : 'loki';
+          const nextLoki = Boolean(st.proxy.lokiConfigured);
+          const nextPs = Boolean(st.proxy.proxyShareConfigured);
+          if (
+            nextProv !== proxyProvider ||
+            nextLoki !== lokiProxyConfigured ||
+            nextPs !== proxyShareConfigured
+          ) {
+            proxyProvider = nextProv;
+            lokiProxyConfigured = nextLoki;
+            proxyShareConfigured = nextPs;
+            syncProxyProviderUi();
+          }
+        }
         if (
           st.state &&
           typeof st.state.workingCardWait5m === 'boolean' &&
@@ -7787,6 +7938,46 @@
 
     let lastWorkingCardToggleAt = 0;
 
+    function selectProxyProvider(nextProv) {
+      const normalized = nextProv === 'proxyshare' ? 'proxyshare' : 'loki';
+      if (proxyProvider === normalized && Date.now() - lastProxyProviderToggleAt < 300) return;
+      proxyProvider = normalized;
+      lastProxyProviderToggleAt = Date.now();
+      hydratedTrialControls = true;
+      syncProxyProviderUi();
+      recomputeAndRenderStats();
+      showBriefSavedPill(
+        normalized === 'proxyshare' ? 'Auto-proxy: ProxyShare' : 'Auto-proxy: LokiProxy',
+        1150
+      );
+      api('/api/state', {
+        method: 'POST',
+        body: JSON.stringify({ proxyProvider: normalized }),
+      })
+        .then((res) => {
+          if (res && res.proxy) {
+            lokiProxyConfigured = Boolean(res.proxy.lokiConfigured);
+            proxyShareConfigured = Boolean(res.proxy.proxyShareConfigured);
+            syncProxyProviderUi();
+          }
+        })
+        .catch(() => {});
+    }
+
+    $('btnDashProvLoki').addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectProxyProvider('loki');
+    });
+    $('btnDashProvProxyShare').addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectProxyProvider('proxyshare');
+    });
+    $('proxyProviderBar').addEventListener('click', (e) => {
+      if (e.target.closest('.proxy-seg-switch')) return;
+      selectProxyProvider(proxyProvider === 'proxyshare' ? 'loki' : 'proxyshare');
+    });
+    syncProxyProviderUi();
+
     function toggleWorkingCardWait5m() {
       workingCardWait5m = !workingCardWait5m;
       lastWorkingCardToggleAt = Date.now();
@@ -8545,7 +8736,20 @@
     /* Local API Keys Modal Controller */
     let clearClaudeKeyPending = false;
     let clearLokiPassPending = false;
+    let clearProxySharePassPending = false;
     let clearMostLoginKeyPending = false;
+    let modalProxyProvider = 'loki';
+
+    function syncModalProxyProviderUi(prov) {
+      modalProxyProvider = prov === 'proxyshare' ? 'proxyshare' : 'loki';
+      const isPs = modalProxyProvider === 'proxyshare';
+      $('btnModalProvLoki').classList.toggle('is-active', !isPs);
+      $('btnModalProvLoki').setAttribute('aria-checked', !isPs ? 'true' : 'false');
+      $('btnModalProvProxyShare').classList.toggle('is-active', isPs);
+      $('btnModalProvProxyShare').setAttribute('aria-checked', isPs ? 'true' : 'false');
+      $('paneKeysLoki').hidden = isPs;
+      $('paneKeysProxyShare').hidden = !isPs;
+    }
 
     function isLikelyMostLoginUrl(s) {
       const v = String(s || '').trim();
@@ -8575,6 +8779,7 @@
 
       clearClaudeKeyPending = false;
       clearLokiPassPending = false;
+      clearProxySharePassPending = false;
       clearMostLoginKeyPending = false;
 
       const mlUrl = keys.mostLoginUrl || 'http://127.0.0.1:30898';
@@ -8623,6 +8828,19 @@
       $('tagLokiPassStatus').classList.toggle('is-set', Boolean(keys.lokiPassSet));
       $('btnClearLokiPass').hidden = !keys.lokiPassSet;
 
+      $('inpProxyShareUser').value = keys.proxyShareUser || '';
+
+      $('inpProxySharePass').type = 'password';
+      $('inpProxySharePass').value = '';
+      $('inpProxySharePass').placeholder = keys.proxySharePassSet
+        ? `Saved (${keys.proxySharePassPreview || 'configured'}) — paste to replace`
+        : 'Paste ProxyShare password…';
+      $('tagProxySharePassStatus').textContent = keys.proxySharePassSet ? 'Saved' : 'Blank';
+      $('tagProxySharePassStatus').classList.toggle('is-set', Boolean(keys.proxySharePassSet));
+      $('btnClearProxySharePass').hidden = !keys.proxySharePassSet;
+
+      syncModalProxyProviderUi(keys.proxyProvider || proxyProvider);
+
       const bd = $('csKeysModalBackdrop');
       bd.hidden = false;
       void bd.offsetWidth;
@@ -8659,6 +8877,18 @@
       $('tagLokiPassStatus').classList.remove('is-set');
       $('btnClearLokiPass').hidden = true;
     };
+
+    $('btnClearProxySharePass').onclick = () => {
+      clearProxySharePassPending = true;
+      $('inpProxySharePass').value = '';
+      $('inpProxySharePass').placeholder = 'Will be cleared on Save';
+      $('tagProxySharePassStatus').textContent = 'Clearing';
+      $('tagProxySharePassStatus').classList.remove('is-set');
+      $('btnClearProxySharePass').hidden = true;
+    };
+
+    $('btnModalProvLoki').onclick = () => syncModalProxyProviderUi('loki');
+    $('btnModalProvProxyShare').onclick = () => syncModalProxyProviderUi('proxyshare');
 
     $('btnClearMostLoginKey').onclick = () => {
       clearMostLoginKeyPending = true;
@@ -8709,9 +8939,47 @@
       }
     });
 
+    /* Auto-split if user pastes a full ProxyShare line (host:port:ps-xxx_area-...:pass or user:pass@host:port) into ProxyShare Username */
+    $('inpProxyShareUser').addEventListener('input', () => {
+      const raw = $('inpProxyShareUser').value.trim();
+      if (!raw || /^sk-[A-Za-z0-9_-]{16,}$/.test(raw) || /fetch-proxy\/api|[?&]app_key=/i.test(raw)) return;
+      let clean = raw.replace(/^(https?|socks5|socks4):\/\//i, '');
+      let u = '';
+      let p = '';
+      const atIdx = clean.lastIndexOf('@');
+      if (atIdx > 0) {
+        const auth = clean.slice(0, atIdx);
+        const ci = auth.indexOf(':');
+        if (ci > 0) {
+          u = auth.slice(0, ci).trim();
+          p = auth.slice(ci + 1).trim();
+        } else {
+          u = auth.trim();
+        }
+      } else if (clean.includes(':')) {
+        const parts = clean.split(':');
+        if (parts.length >= 4) {
+          u = parts[2].trim();
+          p = parts.slice(3).join(':').trim();
+        } else if (parts.length === 2) {
+          u = parts[0].trim();
+          p = parts[1].trim();
+        }
+      } else if (/_(?:area|country|state|city|session|life)-/i.test(clean)) {
+        u = clean;
+      }
+      if (u) {
+        u = u.replace(/_(?:area|country|state|city|session|life)-.*$/i, '').trim();
+        $('inpProxyShareUser').value = u;
+        if (p) $('inpProxySharePass').value = p;
+      }
+    });
+
     $('csKeysSaveBtn').onclick = async () => {
       const payload = {
+        proxyProvider: modalProxyProvider,
         lokiUser: $('inpLokiUser').value.trim(),
+        proxyShareUser: $('inpProxyShareUser').value.trim(),
         mostLoginUrl: $('inpMostLoginUrl').value.trim() || 'http://127.0.0.1:30898',
       };
       const typedMostKey = $('inpMostLoginKey').value.trim();
@@ -8733,11 +9001,22 @@
       if (typedLokiPass) payload.lokiPass = typedLokiPass;
       else if (clearLokiPassPending) payload.lokiPass = '';
 
+      const typedPsPass = $('inpProxySharePass').value.trim();
+      if (typedPsPass) payload.proxySharePass = typedPsPass;
+      else if (clearProxySharePassPending) payload.proxySharePass = '';
+
       try {
         const res = await api('/api/keys', { method: 'POST', body: JSON.stringify(payload) });
         if (res && res.claude) {
           claudeConfigured = Boolean(res.claude.configured);
           syncClaudeHelperUi();
+        }
+        if (res && res.proxy) {
+          proxyProvider = res.proxy.provider === 'proxyshare' ? 'proxyshare' : 'loki';
+          lokiProxyConfigured = Boolean(res.proxy.lokiConfigured);
+          proxyShareConfigured = Boolean(res.proxy.proxyShareConfigured);
+          lastProxyProviderToggleAt = Date.now();
+          syncProxyProviderUi();
         }
         closeKeysModal();
         showBriefSavedPill('API keys saved', 1300);

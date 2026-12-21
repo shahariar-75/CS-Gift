@@ -598,8 +598,11 @@ export function validateSignupRow(data) {
   }
   if (!String(data.proxy || '').trim()) {
     loadDotEnv();
-    if (!process.env.LOKI_PROXY_USER || !process.env.LOKI_PROXY_PASSWORD) {
-      issues.push('Missing proxy (add proxy in sheet or enter Loki Proxy Username & Password in top-bar Keys)');
+    const hasLoki = Boolean(process.env.LOKI_PROXY_USER && process.env.LOKI_PROXY_PASSWORD);
+    const hasProxyShare = Boolean(process.env.PROXYSHARE_USER && process.env.PROXYSHARE_PASSWORD);
+    if (!hasLoki && !hasProxyShare) {
+      const selected = String(process.env.SFBOT_PROXY_PROVIDER || '').toLowerCase() === 'proxyshare' ? 'ProxyShare' : 'Loki Proxy';
+      issues.push(`Missing proxy (add proxy in sheet or enter ${selected} Username & Password in top-bar Keys)`);
     }
   }
   return issues;

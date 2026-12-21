@@ -806,12 +806,242 @@ async function realClick(page, loc) {
   await loc.click({ timeout: 8000 });
 }
 
-async function dismissCookies(page) {
-  const btn = page.getByRole('button', { name: /^(agree|accept|accept all|i agree|allow all|ok)$/i }).first();
-  if (await btn.isVisible().catch(() => false)) {
-    await btn.click({ timeout: 3000 }).catch(() => {});
-    await sleep(rand(300, 700));
+function getConsentCandidateFrames(page) {
+  if (!page) return [];
+  let main = null;
+  let all = [];
+  try {
+    main = page.mainFrame();
+    all = page.frames();
+  } catch {
+    return [];
   }
+  const now = Date.now();
+  const out = [];
+  if (main) out.push(main);
+
+  for (const f of all) {
+    if (!f || f === main) continue;
+    const fUrl = safePageUrl(f);
+    let fName = '';
+    try {
+      fName = f.name?.() || '';
+    } catch {
+      continue;
+    }
+    const isConsentFrameHint =
+      /permission|consent|privacy|plus\.mail\.com|plus\.gmx|onetrust|sourcepoint|cmp/i.test(`${fName} ${fUrl}`);
+    if (!isConsentFrameHint && isLikelyAdFrame(f)) continue;
+
+    const skip = hangingFrameSkipUntil.get(f);
+    if (!isConsentFrameHint && skip && skip.until > now && skip.url === fUrl) {
+      continue;
+    }
+    out.push(f);
+  }
+  return out;
+}
+
+async function hasVisiblePermissionOverlayShell(page) {
+  return Boolean(
+    await evalFrameFast(
+      page,
+      () => {
+        const sel =
+          'iframe.permission-core-iframe, iframe#thirdPartyFrame_permission, iframe[name="permission"], [id*="permission" i][class*="layer" i], [class*="permission-layer" i]';
+        for (const el of document.querySelectorAll(sel)) {
+          if (!(el instanceof HTMLElement)) continue;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width >= 240 && r.height >= 180) return true;
+        }
+        return false;
+      },
+      undefined,
+      700
+    )
+  );
+}
+
+async function locateMailConsentAgreeButton(page) {
+  const frames = getConsentCandidateFrames(page);
+  const markerId = `consent_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
+
+  return raceFramesFirstTruthy(frames, async (frame) => {
+    const res = await evalFrameFast(
+      frame,
+      ({ tagMarker }) => {
+        const isVis = (el) => {
+          if (!(el instanceof HTMLElement)) return false;
+          const st = getComputedStyle(el);
+          if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
+          const r = el.getBoundingClientRect();
+          return r.width >= 36 && r.height >= 16;
+        };
+
+        const clearMarkers = (root) => {
+          const old = root.querySelectorAll ? root.querySelectorAll('[data-csgift-privacy-agree]') : [];
+          for (const node of old) node.removeAttribute('data-csgift-privacy-agree');
+          const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const host of all) {
+            if (host.shadowRoot) clearMarkers(host.shadowRoot);
+          }
+        };
+
+        const bodyText = (document.body?.innerText || '').replace(/\s+/g, ' ').trim();
+        const hasPrivacyContext =
+          /we\s+care\s+about\s+your\s+privacy|partners?\s+store\s+and\s+access\s+personal\s+data|tracking\s+technologies|partners?\s+process\s+data|cookie|consent|privacy\s+policy/i.test(
+            bodyText
+          );
+
+        const explicitSelectors = [
+          'button#save-all-pur',
+          '#save-all-pur',
+          '#onetrust-accept-btn-handler',
+          'button.save-all-pur',
+          'button[data-testid*="uc-accept-all" i]',
+        ];
+
+        let chosen = null;
+        let chosenLabel = '';
+
+        const searchRoot = (root) => {
+          for (const sel of explicitSelectors) {
+            const direct = root.querySelector ? root.querySelector(sel) : null;
+            if (direct instanceof HTMLElement && isVis(direct)) {
+              const lbl = (direct.innerText || direct.textContent || direct.getAttribute('value') || 'Agree and continue')
+                .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+                .replace(/\s+/g, ' ')
+                .trim();
+              if (!/edit\s+settings|manage|reject|decline/i.test(lbl)) {
+                chosen = direct;
+                chosenLabel = lbl || 'Agree and continue';
+                return true;
+              }
+            }
+          }
+
+          const nodes = root.querySelectorAll
+            ? root.querySelectorAll('button, a, [role="button"], input[type="submit"], input[type="button"]')
+            : [];
+          for (const el of nodes) {
+            if (!(el instanceof HTMLElement) || !isVis(el)) continue;
+            const label = (
+              el.innerText ||
+              el.textContent ||
+              el.getAttribute('value') ||
+              el.getAttribute('aria-label') ||
+              ''
+            )
+              .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (!label || label.length > 70) continue;
+            if (/edit\s+settings|manage|customize|reject|decline|upgrade|sign\s*up|download|more\s+options/i.test(label)) {
+              continue;
+            }
+
+            const exactConsentCta =
+              /^(?:agree\s*(?:and|&)\s*continue|accept\s*(?:and|&)\s*continue|accept\s+all(?:\s*(?:and|&)\s*continue|\s+cookies)?|agree\s+to\s+all|allow\s+all(?:\s+cookies)?|i\s+agree)$/i.test(
+                label
+              );
+            const contextualShortCta = hasPrivacyContext && /^(?:agree|accept)$/i.test(label);
+
+            if (exactConsentCta || contextualShortCta) {
+              chosen = el;
+              chosenLabel = label;
+              return true;
+            }
+          }
+
+          const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const host of all) {
+            if (host.shadowRoot && searchRoot(host.shadowRoot)) return true;
+          }
+          return false;
+        };
+
+        searchRoot(document);
+        if (!chosen) return null;
+
+        clearMarkers(document);
+        chosen.setAttribute('data-csgift-privacy-agree', tagMarker);
+        chosen.scrollIntoView?.({ block: 'center', inline: 'nearest' });
+        const r = chosen.getBoundingClientRect();
+        return {
+          markerId: tagMarker,
+          label: chosenLabel,
+          relX: r.left + r.width * 0.5,
+          relY: r.top + r.height * 0.5,
+        };
+      },
+      { tagMarker: markerId },
+      900
+    );
+    return res ? { frame, ...res } : null;
+  });
+}
+
+/**
+ * Detects and clicks mail.com's blue "Agree and continue" ("We Care About Your Privacy!") popup
+ * across main frame, Shadow DOM, and nested permission iframes (`iframe.permission-core-iframe` -> `plus.mail.com/lt`).
+ */
+export async function dismissCookies(page, log = null) {
+  if (!page) return false;
+  let hit = await locateMailConsentAgreeButton(page);
+
+  /* If the outer permission overlay iframe just mounted over the inbox while its inner button is still rendering, wait up to 2.5s */
+  if (!hit && (await hasVisiblePermissionOverlayShell(page))) {
+    const waitUntil = Date.now() + 2500;
+    while (!hit && Date.now() < waitUntil) {
+      await sleep(240);
+      hit = await locateMailConsentAgreeButton(page);
+    }
+  }
+  if (!hit) return false;
+
+  const loc = hit.frame.locator(`[data-csgift-privacy-agree="${hit.markerId}"]`).first();
+  let clicked = false;
+
+  if (await loc.isVisible().catch(() => false)) {
+    await loc.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    clicked = await loc
+      .click({ timeout: 3500 })
+      .then(() => true)
+      .catch(async () => {
+        return loc
+          .click({ force: true, timeout: 2500 })
+          .then(() => true)
+          .catch(() => false);
+      });
+  }
+
+  if (!clicked) {
+    const pagePt = await framePointToPagePoint(page, hit.frame, hit.relX, hit.relY);
+    if (pagePt) {
+      await page.mouse.click(pagePt.x, pagePt.y, { delay: 40 }).catch(() => {});
+      clicked = true;
+    }
+  }
+
+  /* Fallback DOM click if the button is still visible after 350ms */
+  await sleep(350);
+  if (await loc.isVisible().catch(() => false)) {
+    await evalFrameFast(
+      hit.frame,
+      (mId) => {
+        const btn = document.querySelector(`[data-csgift-privacy-agree="${mId}"]`);
+        if (btn instanceof HTMLElement) btn.click();
+      },
+      hit.markerId,
+      800
+    );
+  }
+
+  log?.(`Clicked "${hit.label || 'Agree and continue'}" on mail.com privacy popup.`);
+  await sleep(rand(320, 620));
+  return true;
 }
 
 async function isInputInsideLoginForm(loc) {
@@ -1125,6 +1355,7 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
     while (Date.now() < settleUntil) {
       checkStop(shouldStop);
       if (await findInboxPage(page.context(), page)) return;
+      await dismissCookies(page, log).catch(() => {});
       diag = await diagnoseMailPage(page, 'home');
       if (diag.ok) {
         if (attempt > 1) {
@@ -1167,7 +1398,7 @@ async function openMailHome(page, shouldStop, log, { forceReload = false } = {})
 
 async function acquireMailLoginFields(page, shouldStop, log) {
   await pauseAfterLoad(page);
-  await dismissCookies(page);
+  await dismissCookies(page, log);
 
   if (MAIL_SIGNUP_OR_WRONG_URL_RE.test(page.url() || '') || isMailMarketingSubpage(page.url() || '')) {
     await recoverFromMailSubpageToLogin(page, shouldStop, log);
@@ -1202,6 +1433,7 @@ async function acquireMailLoginFields(page, shouldStop, log) {
     while (!emailField && Date.now() < deadline) {
       checkStop(shouldStop);
       if (await findInboxPage(page.context(), page)) return { alreadyInbox: true, emailField: null, passField: null };
+      await dismissCookies(page, log).catch(() => {});
       /* If clicking header controls navigated to a marketing subpage like /security/spam-filter, recover right away */
       if (isMailMarketingSubpage(page.url() || '') || MAIL_SIGNUP_OR_WRONG_URL_RE.test(page.url() || '')) {
         await recoverFromMailSubpageToLogin(page, shouldStop, log);
@@ -1491,8 +1723,10 @@ async function ensureHealthyInboxPage(inbox, shouldStop, log) {
 
     while (Date.now() < settleUntil) {
       checkStop(shouldStop);
+      await dismissCookies(inbox, log).catch(() => {});
       diag = await diagnoseMailPage(inbox, 'inbox');
       if (diag.ok) {
+        await dismissCookies(inbox, log).catch(() => {});
         if (attempt > 1) {
           log?.(`mail.com inbox recovered after ${attempt - 1} reload(s).`);
         }
@@ -2256,6 +2490,7 @@ async function openVerificationMessage(context, loginPage, shouldStop, { exclude
     checkStop(shouldStop);
     const inbox = (await findInboxPage(context, loginPage)) || loginPage;
     await activateTabIfHidden(inbox);
+    await dismissCookies(inbox, log).catch(() => {});
 
     /* Fast parallel check first: if a valid Verify Email button is ALREADY visible in the reading pane, use it immediately! */
     const existingLink = await locateVerifyLinkInFrames(inbox, { excludeHrefs });
@@ -2293,6 +2528,7 @@ async function openVerificationMessage(context, loginPage, shouldStop, { exclude
       let maxOrdinalsToTry = 1;
 
       while (rowOrdinal < maxOrdinalsToTry) {
+        await dismissCookies(candidate, log).catch(() => {});
         const clickedRow = await clickVerificationSubject(candidate, { rowOrdinal });
         if (!clickedRow) break;
         if (hasExclusions && clickedRow.totalRows > 1) {
@@ -2310,6 +2546,10 @@ async function openVerificationMessage(context, loginPage, shouldStop, { exclude
 
         while (Date.now() < linkDeadline) {
           checkStop(shouldStop);
+          const dismissedLatePopup = await dismissCookies(candidate, log).catch(() => false);
+          if (dismissedLatePopup && (await noEmailSelectedVisible(candidate))) {
+            await clickVerificationSubject(candidate, { rowOrdinal });
+          }
           const linkHit = await locateVerifyLinkInFrames(candidate, { excludeHrefs });
           if (linkHit && !linkHit.excludedOnly) {
             return candidate;
@@ -2488,8 +2728,9 @@ async function returnToApplication(context, creditPage, shouldStop) {
   return true;
 }
 
-async function clickVerifyEmail(context, page, shouldStop, { excludeHrefs = null } = {}) {
+async function clickVerifyEmail(context, page, shouldStop, { excludeHrefs = null, log = null } = {}) {
   checkStop(shouldStop);
+  await dismissCookies(page, log).catch(() => {});
   const hit = await locateVerifyLinkInFrames(page, { excludeHrefs, dispatchDomClick: false });
   if (!hit || hit.excludedOnly) {
     throw new Error('The Verify Email button was not in the message. mail.com is left open.');
@@ -2671,7 +2912,7 @@ export async function verifyCreditStrongEmail(
         const preClickTabUrls = new Map(context.pages().map((p) => [p, safePageUrl(p)]));
         let clickedHref = '';
         try {
-          clickedHref = await clickVerifyEmail(context, inbox, shouldStop, { excludeHrefs: expiredHrefs });
+          clickedHref = await clickVerifyEmail(context, inbox, shouldStop, { excludeHrefs: expiredHrefs, log });
         } catch (err) {
           if (err.code === 'STOPPED' || shouldStop?.()) throw err;
           log(`${err.message || 'Verify Email was not clicked.'} Opening the message again.`);
@@ -3154,6 +3395,7 @@ export async function fetchCreditStrongOtpFromMailCom(
     while (Date.now() < deadline) {
       checkStop(shouldStop);
       inbox = (await findInboxPage(context, inbox)) || inbox;
+      await dismissCookies(inbox, log).catch(() => {});
 
       /* Quick check in case the code is already visible in an open reading pane or subject preview */
       const immediateCode = await readOtpFromOpenMailFrames(inbox, excludeCodes);
@@ -3174,6 +3416,10 @@ export async function fetchCreditStrongOtpFromMailCom(
         let retriedRowClick = false;
         while (Date.now() < paneDeadline) {
           checkStop(shouldStop);
+          const dismissedLate = await dismissCookies(inbox, log).catch(() => false);
+          if (dismissedLate && (await noEmailSelectedVisible(inbox))) {
+            await clickNewestOtpSubjectRow(inbox);
+          }
           const code = await readOtpFromOpenMailFrames(inbox, excludeCodes);
           if (code) {
             log(`Read Credit Strong verification code from mail.com (${code.length} digits).`);

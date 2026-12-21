@@ -47,8 +47,21 @@ import {
   CARDS_SHEET_ID,
 } from './sheetstore.js';
 import { getClaudeConfigStatus, isClaudeHelperEnabled, setClaudeHelperEnabled } from './ai-helper.js';
-import { getApiKeysMaskedStatus, loadDotEnv, updateEnvApiKeys } from './firstmail.js';
+import {
+  extractProxyShareAppKey,
+  getApiKeysMaskedStatus,
+  loadDotEnv,
+  resolveProxyShareSubAccountFromAppKey,
+  updateEnvApiKeys,
+} from './firstmail.js';
 import { APP_ROOT, DATA_ROOT, listAvailableFlows, resolveDataPath, resolveFlowFile } from './paths.js';
+import {
+  getProxyProvider,
+  getProxyProviderStatus,
+  isManagedStickyProxy,
+  normalizeProxyProvider,
+  setProxyProvider,
+} from './proxy.js';
 import {
   RESTART_EXIT_CODE,
   applyUpdate,
@@ -121,6 +134,9 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
   setWorkingCardWait5mEnabled(loadState().workingCardWait5m === true);
   /* Claude AI rescue helper is enabled by default unless explicitly turned off */
   setClaudeHelperEnabled(loadState().claudeHelperEnabled !== false);
+  /* Restore active auto-proxy provider (LokiProxy or ProxyShare) */
+  const savedProv = normalizeProxyProvider(loadState().proxyProvider || process.env.SFBOT_PROXY_PROVIDER);
+  if (savedProv) setProxyProvider(savedProv);
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
@@ -165,6 +181,7 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
           : null,
         bookings: getBookingSnapshot(),
         claude: getClaudeConfigStatus(),
+        proxy: getProxyProviderStatus(),
         apiKeys: getApiKeysMaskedStatus(getMostLoginKeyStatus()),
         release: getInstalledReleaseInfo(),
         updating: isUpdateInFlight(),
@@ -228,21 +245,47 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
       return json(res, 200, {
         apiKeys: getApiKeysMaskedStatus(getMostLoginKeyStatus({ forceRefresh: true })),
         claude: getClaudeConfigStatus(),
+        proxy: getProxyProviderStatus(),
       });
     }
     if (url.pathname === '/api/keys' && req.method === 'POST') {
-      const body = await readBody(req);
-      const payload = {};
-      if (body.claudeKey !== undefined) payload.claudeKey = body.claudeKey;
-      if (body.lokiUser !== undefined) payload.lokiUser = body.lokiUser;
-      if (body.lokiPass !== undefined) payload.lokiPass = body.lokiPass;
-      if (body.mostLoginUrl !== undefined) payload.mostLoginUrl = body.mostLoginUrl;
-      if (body.mostLoginKey !== undefined) payload.mostLoginKey = body.mostLoginKey;
-      resetMostLoginCache();
-      const mlInfo = getMostLoginKeyStatus({ forceRefresh: true });
-      const apiKeys = updateEnvApiKeys(payload, mlInfo);
-      resetMostLoginCache();
-      return json(res, 200, { ok: true, apiKeys, claude: getClaudeConfigStatus() });
+      try {
+        const body = await readBody(req);
+        const payload = {};
+        if (body.claudeKey !== undefined) payload.claudeKey = body.claudeKey;
+        if (body.proxyProvider !== undefined) {
+          const nextProv = setProxyProvider(body.proxyProvider);
+          payload.proxyProvider = nextProv;
+          saveState({ ...loadState(), proxyProvider: nextProv });
+        }
+        if (body.lokiUser !== undefined) payload.lokiUser = body.lokiUser;
+        if (body.lokiPass !== undefined) payload.lokiPass = body.lokiPass;
+        if (body.proxyShareUser !== undefined || body.proxySharePass !== undefined) {
+          const appKey = extractProxyShareAppKey(body.proxyShareUser);
+          if (appKey) {
+            const resolved = await resolveProxyShareSubAccountFromAppKey(appKey);
+            payload.proxyShareUser = resolved.proxyShareUser;
+            payload.proxySharePass = resolved.proxySharePass;
+          } else {
+            if (body.proxyShareUser !== undefined) payload.proxyShareUser = body.proxyShareUser;
+            if (body.proxySharePass !== undefined) payload.proxySharePass = body.proxySharePass;
+          }
+        }
+        if (body.mostLoginUrl !== undefined) payload.mostLoginUrl = body.mostLoginUrl;
+        if (body.mostLoginKey !== undefined) payload.mostLoginKey = body.mostLoginKey;
+        resetMostLoginCache();
+        const mlInfo = getMostLoginKeyStatus({ forceRefresh: true });
+        const apiKeys = updateEnvApiKeys(payload, mlInfo);
+        resetMostLoginCache();
+        return json(res, 200, {
+          ok: true,
+          apiKeys,
+          claude: getClaudeConfigStatus(),
+          proxy: getProxyProviderStatus(),
+        });
+      } catch (e) {
+        return json(res, 400, { error: e.message || 'Could not save API keys.' });
+      }
     }
     if (url.pathname === '/api/sheets' && req.method === 'GET') {
       return json(res, 200, { sheets: listSheets() });
@@ -325,6 +368,11 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
         setClaudeHelperEnabled(aiOn);
         saveState({ ...loadState(), claudeHelperEnabled: aiOn });
       }
+      if (opts.proxyProvider !== undefined) {
+        const nextProv = setProxyProvider(opts.proxyProvider);
+        updateEnvApiKeys({ proxyProvider: nextProv });
+        saveState({ ...loadState(), proxyProvider: nextProv });
+      }
       job = {
         kind: opts.submit ? 'run-submit' : 'run-dry',
         startedAt: new Date().toISOString(),
@@ -349,8 +397,9 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
         const workerSummary = workerCount > 1 ? `${workerCount} concurrent workers` : '1 worker';
         const claudeCfg = getClaudeConfigStatus();
         const claudeNote = claudeCfg.configured && claudeCfg.enabled ? 'ON' : 'OFF';
+        const proxyLabel = getProxyProvider() === 'proxyshare' ? 'ProxyShare' : 'LokiProxy';
         appendJobLog(
-          `Running ${site} (${opts.submit ? 'submit' : 'dry run'}) with ${browserName} (${workerSummary}). Starting at row ${startIndex + 1} and continuing through every open row. Card trials: up to ${planCardTrials} on plan page, up to ${failedPaymentTrials} after failed payment. Claude AI rescue: ${claudeNote}.\n`
+          `Running ${site} (${opts.submit ? 'submit' : 'dry run'}) with ${browserName} (${workerSummary}). Starting at row ${startIndex + 1} and continuing through every open row. Card trials: up to ${planCardTrials} on plan page, up to ${failedPaymentTrials} after failed payment. Auto-proxy: ${proxyLabel}. Claude AI rescue: ${claudeNote}.\n`
         );
         const dedup = cleanDuplicateSsnRows(opts.sheetId);
         if (dedup.totalCleanedSsns > 0) {
@@ -542,7 +591,7 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
                 }
 
                 wlog(`Row ${rowIndex + 1}: ${sheetData.firstName || ''} ${sheetData.lastName || ''} <${sheetData.email || 'missing email'}>`);
-                if (sheetData.proxy) {
+                if (sheetData.proxy && !isManagedStickyProxy(sheetData.proxy)) {
                   wlog(`Proxy: ${String(sheetData.proxy).split(':').slice(0, 2).join(':')} (from sheet).`);
                 }
 
@@ -777,10 +826,21 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
           jobLog += `Claude AI rescue helper toggled ${nowAi ? 'ON' : 'OFF'}.\n`;
         }
       }
+      if (incoming && incoming.proxyProvider !== undefined) {
+        const prevProv = getProxyProvider();
+        const nextProv = setProxyProvider(incoming.proxyProvider);
+        updateEnvApiKeys({ proxyProvider: nextProv });
+        next.proxyProvider = nextProv;
+        saveState(next);
+        if (job && prevProv !== nextProv) {
+          jobLog += `Auto-proxy provider switched to ${nextProv === 'proxyshare' ? 'ProxyShare' : 'LokiProxy'} (applies to next browser profile).\n`;
+        }
+      }
       return json(res, 200, {
         ok: true,
         workingCardWait5m: isWorkingCardWait5mEnabled(),
         claude: getClaudeConfigStatus(),
+        proxy: getProxyProviderStatus(),
       });
     }
     res.writeHead(404);

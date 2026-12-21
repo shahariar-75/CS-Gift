@@ -1,7 +1,9 @@
 /**
- * Resolve a proxy for one signup row: sheet columns first, then Loki when the proxy cell is empty.
+ * Resolve a proxy for one signup row: sheet columns first, then the selected
+ * auto-proxy provider (LokiProxy or ProxyShare) when the proxy cell is empty.
  */
 
+import net from 'node:net';
 import { loadDotEnv } from './firstmail.js';
 import { setRow } from './sheetstore.js';
 
@@ -9,6 +11,55 @@ loadDotEnv();
 
 function trim(v) {
   return v == null ? '' : String(v).trim();
+}
+
+export function normalizeProxyProvider(raw) {
+  const s = trim(raw).toLowerCase();
+  if (s === 'proxyshare' || s === 'proxy-share' || s === 'ps') return 'proxyshare';
+  if (s === 'loki' || s === 'lokiproxy' || s === 'loki-proxy') return 'loki';
+  return '';
+}
+
+let runtimeProxyProvider = '';
+
+export function isLokiConfigured() {
+  loadDotEnv();
+  return Boolean(trim(process.env.LOKI_PROXY_USER) && trim(process.env.LOKI_PROXY_PASSWORD));
+}
+
+export function isProxyShareConfigured() {
+  loadDotEnv();
+  return Boolean(trim(process.env.PROXYSHARE_USER) && trim(process.env.PROXYSHARE_PASSWORD));
+}
+
+export function getProxyProvider() {
+  loadDotEnv();
+  const explicit =
+    normalizeProxyProvider(runtimeProxyProvider) || normalizeProxyProvider(process.env.SFBOT_PROXY_PROVIDER);
+  if (explicit) return explicit;
+  if (!isLokiConfigured() && isProxyShareConfigured()) return 'proxyshare';
+  return 'loki';
+}
+
+export function setProxyProvider(provider) {
+  const next = normalizeProxyProvider(provider) || 'loki';
+  runtimeProxyProvider = next;
+  process.env.SFBOT_PROXY_PROVIDER = next;
+  return next;
+}
+
+export function getProxyProviderStatus() {
+  const provider = getProxyProvider();
+  const lokiConfigured = isLokiConfigured();
+  const proxyShareConfigured = isProxyShareConfigured();
+  const activeConfigured = provider === 'proxyshare' ? proxyShareConfigured : lokiConfigured;
+  return {
+    provider,
+    activeConfigured,
+    anyConfigured: Boolean(lokiConfigured || proxyShareConfigured),
+    lokiConfigured,
+    proxyShareConfigured,
+  };
 }
 
 function defaultProxyType() {
@@ -140,9 +191,26 @@ export function isLokiStickyProxy(raw) {
   );
 }
 
-function extractLokiSession(raw) {
-  const m = String(raw || '').match(/-session-(\d+)-/i);
-  return m ? m[1] : '';
+export function isProxyShareStickyProxy(raw) {
+  const s = trim(raw);
+  if (!s) return false;
+  const host = trim(process.env.PROXYSHARE_HOST) || 'proxy.proxyshare.com';
+  return (
+    /_area-[a-z]{2}(?:_state-|_city-|_session-)|_session-[a-z0-9]+_life-\d+/i.test(s) ||
+    Boolean(host && s.toLowerCase().includes(host.toLowerCase()))
+  );
+}
+
+export function isManagedStickyProxy(raw) {
+  return isLokiStickyProxy(raw) || isProxyShareStickyProxy(raw);
+}
+
+function extractStickySession(raw) {
+  const str = String(raw || '');
+  const lokiMatch = str.match(/-session-(\d+)-/i);
+  if (lokiMatch) return lokiMatch[1];
+  const psMatch = str.match(/_session-([a-z0-9]+)(?:_|:|@|$)/i);
+  return psMatch ? psMatch[1] : '';
 }
 
 function randomSessionToken(exclude = '') {
@@ -173,10 +241,132 @@ export function lokiProxyLine(data, { excludeSession = '', preferStateWide = fal
   if (city) user += `-city-${city}`;
   user += `-session-${session}-sessTime-${minutes}-sessAuto-1`;
   return {
+    provider: 'loki',
     line: `${host}:${port}:${user}:${password}`,
     label: city ? `${city}, ${stateCode}` : `${stateCode} (state-wide)`,
     session,
   };
+}
+
+/* Cache small rural US towns that returned HTTP 503 on ProxyShare so subsequent rows fall back to state-wide in 0ms */
+const unsupportedProxyShareCities = new Set();
+
+function probeProxyShareTunnel({ host, port, user, password, timeoutMs = 5000 }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let buf = '';
+    const socket = new net.Socket();
+
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.destroy();
+      } catch {
+        /* ignore */
+      }
+      resolve(result);
+    };
+
+    socket.setTimeout(timeoutMs);
+    socket.on('connect', () => {
+      const auth = 'Basic ' + Buffer.from(`${user}:${password}`).toString('base64');
+      /* Use a tiny 8-byte plain-HTTP probe (rather than CONNECT, which ProxyShare acks optimistically at the edge)
+         so ProxyShare allocates the real residential city exit peer and immediately returns 503 if a small town has no node */
+      const reqHead =
+        'GET http://detectportal.firefox.com/success.txt HTTP/1.1\r\n' +
+        'Host: detectportal.firefox.com\r\n' +
+        `Proxy-Authorization: ${auth}\r\n` +
+        'Connection: close\r\n\r\n';
+      socket.write(reqHead);
+    });
+
+    socket.on('data', (chunk) => {
+      buf += chunk.toString('latin1');
+      const m = buf.match(/^HTTP\/1\.[01]\s+(\d{3})\b/i);
+      if (m) {
+        const code = Number(m[1]);
+        done({ ok: code === 200, statusCode: code, rawHead: buf.slice(0, 180) });
+      } else if (buf.length > 256) {
+        done({ ok: false, statusCode: 502, rawHead: buf.slice(0, 180) });
+      }
+    });
+
+    socket.on('timeout', () => done({ ok: true, statusCode: 0, timedOut: true }));
+    socket.on('error', () => done({ ok: true, statusCode: 0, networkErr: true }));
+    socket.on('close', () => done({ ok: true, statusCode: 0 }));
+
+    socket.connect(Number(port) || 5959, host);
+  });
+}
+
+/**
+ * Sticky ProxyShare residential proxy for the row's US state and city,
+ * with automatic City -> State fallback when a small rural town has no active node (HTTP 503).
+ */
+export async function proxyShareProxyLine(
+  data,
+  { excludeSession = '', preferStateWide = false, skipCityProbe = false } = {}
+) {
+  loadDotEnv();
+  const userId = trim(process.env.PROXYSHARE_USER);
+  const password = trim(process.env.PROXYSHARE_PASSWORD);
+  const host = trim(process.env.PROXYSHARE_HOST) || 'proxy.proxyshare.com';
+  const port = trim(process.env.PROXYSHARE_PORT) || '5959';
+  if (!userId || !password) return null;
+
+  const stateCode = trim(data?.state).toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
+  if (stateCode === 'WI' || stateCode === 'VT') return null;
+  const state = LOKI_STATE[stateCode];
+  if (!state) return null;
+
+  const rawCityToken = preferStateWide ? '' : lokiToken(data?.city);
+  const cityCacheKey = rawCityToken ? `${state}:${rawCityToken}`.toLowerCase() : '';
+  const useCity = Boolean(rawCityToken && !unsupportedProxyShareCities.has(cityCacheKey));
+  const minutes = trim(process.env.PROXYSHARE_SESS_MINUTES) || '60';
+
+  const buildCandidate = (cityToken, prevSess = '') => {
+    const session = randomSessionToken(prevSess);
+    let user = `${userId}_area-US_state-${state}`;
+    if (cityToken) user += `_city-${cityToken}`;
+    user += `_session-${session}_life-${minutes}`;
+    return {
+      provider: 'proxyshare',
+      user,
+      line: `${host}:${port}:${user}:${password}`,
+      label: cityToken ? `${cityToken}, ${stateCode}` : `${stateCode} (state-wide)`,
+      session,
+    };
+  };
+
+  if (useCity) {
+    const cityCandidate = buildCandidate(rawCityToken, excludeSession);
+    if (skipCityProbe) {
+      return cityCandidate;
+    }
+    const probe = await probeProxyShareTunnel({
+      host,
+      port,
+      user: cityCandidate.user,
+      password,
+    });
+    if (probe.statusCode === 407) {
+      throw new Error(
+        'ProxyShare rejected the username or password (HTTP 407). Check ProxyShare Username & Password in top-bar Keys.'
+      );
+    }
+    if (probe.ok || probe.statusCode !== 503) {
+      return cityCandidate;
+    }
+    /* Small town had no active IP in ProxyShare's pool (HTTP 503) — cache and fall back to same-state immediately */
+    unsupportedProxyShareCities.add(cityCacheKey);
+    console.log(
+      `ProxyShare has no active residential IP in ${rawCityToken}, ${stateCode} — falling back automatically to ${stateCode} state-wide proxy.`
+    );
+    return buildCandidate('', cityCandidate.session);
+  }
+
+  return buildCandidate('', excludeSession);
 }
 
 /**
@@ -217,34 +407,50 @@ export async function resolveProxyForAccount(data, sheetContext) {
   const attempt = Number(data?._profileAttempt) || 0;
   const rotate = Boolean(data?._rotateProxy) || attempt > 0;
   const existingSingle = trim(data?.proxy || data?.proxyUrl || data?.proxyLine);
-  const prevSession = extractLokiSession(data?._prevProxy || existingSingle);
+  const prevSession = extractStickySession(data?._prevProxy || existingSingle);
 
-  if (!rotate && !isLokiStickyProxy(existingSingle)) {
+  if (!rotate && !isManagedStickyProxy(existingSingle)) {
     const fromSheet = proxyFromSheetData(data);
     if (fromSheet) return fromSheet;
   }
 
-  const loki = lokiProxyLine(data, {
-    excludeSession: prevSession,
-    preferStateWide: attempt >= 2,
-  });
-  if (loki) {
-    const cfg = parseProxyString(loki.line, 'http');
-    if (!cfg) throw new Error('Could not build the Loki proxy for this row.');
+  const selectedProvider = getProxyProvider();
+  const providerOrder =
+    selectedProvider === 'proxyshare' ? ['proxyshare', 'loki'] : ['loki', 'proxyshare'];
+
+  for (const provider of providerOrder) {
+    const built =
+      provider === 'proxyshare'
+        ? await proxyShareProxyLine(data, {
+            excludeSession: prevSession,
+            preferStateWide: attempt >= 2,
+          })
+        : lokiProxyLine(data, {
+            excludeSession: prevSession,
+            preferStateWide: attempt >= 2,
+          });
+    if (!built) continue;
+    const providerTitle = provider === 'proxyshare' ? 'ProxyShare' : 'Loki';
+    const cfg = parseProxyString(built.line, 'http');
+    if (!cfg) throw new Error(`Could not build the ${providerTitle} proxy for this row.`);
     if (sheetContext?.sheetId != null && sheetContext.rowIndex != null) {
-      setRow(sheetContext.sheetId, sheetContext.rowIndex, { proxy: loki.line });
+      setRow(sheetContext.sheetId, sheetContext.rowIndex, { proxy: built.line });
     }
-    if (data && typeof data === 'object') data.proxy = loki.line;
-    console.log(`Loki proxy for ${loki.label} (${cfg.proxy_ip}:${cfg.proxy_port}, session ${loki.session}, sticky HTTP).`);
+    if (data && typeof data === 'object') data.proxy = built.line;
+    console.log(
+      `${providerTitle} proxy for ${built.label} (${cfg.proxy_ip}:${cfg.proxy_port}, session ${built.session}, sticky HTTP).`
+    );
     return cfg;
   }
 
   const fromApi = await fetchProxyFromApi(data, sheetContext);
   if (fromApi) return fromApi;
 
-  if (rotate && /-session-\d+-/i.test(existingSingle)) {
+  if (rotate && (/-session-\d+-/i.test(existingSingle) || /_session-[a-z0-9]+_/i.test(existingSingle))) {
     const nextSession = randomSessionToken(prevSession);
-    const rotatedLine = existingSingle.replace(/-session-\d+-/i, `-session-${nextSession}-`);
+    const rotatedLine = existingSingle
+      .replace(/-session-\d+-/i, `-session-${nextSession}-`)
+      .replace(/_session-[a-z0-9]+_/i, `_session-${nextSession}_`);
     const type = trim(data?.proxyType || data?.proxy_type) || 'http';
     const cfg = parseProxyString(rotatedLine, type);
     if (cfg) {

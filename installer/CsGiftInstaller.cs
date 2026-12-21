@@ -537,7 +537,7 @@ namespace CsGiftLauncher
                 if (!File.Exists(userEnvPath))
                 {
                     // Start completely blank for secrets — MostLogin Local API URL pre-set to standard http://127.0.0.1:30898
-                    string blankEnv = "MOSTLOGIN_URL=http://127.0.0.1:30898\nMOSTLOGIN_API_KEY=\nANTHROPIC_BASE_URL=https://api.fableaiapi.com\nANTHROPIC_AUTH_TOKEN=\nLOKI_PROXY_USER=\nLOKI_PROXY_PASSWORD=\n";
+                    string blankEnv = "MOSTLOGIN_URL=http://127.0.0.1:30898\nMOSTLOGIN_API_KEY=\nANTHROPIC_BASE_URL=https://api.fableaiapi.com\nANTHROPIC_AUTH_TOKEN=\nLOKI_PROXY_USER=\nLOKI_PROXY_PASSWORD=\nPROXYSHARE_USER=\nPROXYSHARE_PASSWORD=\nSFBOT_PROXY_PROVIDER=loki\n";
                     File.WriteAllText(userEnvPath, blankEnv, new UTF8Encoding(false));
                 }
 

@@ -62,6 +62,94 @@ function normalizeLokiUserAndPass(rawUser, rawPass) {
   return { lokiUser: u, lokiPass: p };
 }
 
+/**
+ * Extracts a ProxyShare `app_key` (`sk-...`) if the user pasted either an API key or a full
+ * `https://www.proxyshare.com/fetch-proxy/api?app_key=sk-...` link.
+ */
+export function extractProxyShareAppKey(input) {
+  const s = String(input ?? '').trim();
+  if (!s) return '';
+  if (/^sk-[A-Za-z0-9_-]{20,}$/.test(s) && !/^sk-ant-/i.test(s)) {
+    return s;
+  }
+  if (/proxyshare\.com/i.test(s) || /[?&]app_key=/i.test(s)) {
+    try {
+      const u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
+      const k = (u.searchParams.get('app_key') || '').trim();
+      if (k) return k;
+    } catch {
+      const m = s.match(/[?&]app_key=([A-Za-z0-9_-]{16,})/);
+      if (m) return m[1];
+    }
+  }
+  return '';
+}
+
+/**
+ * Fetches the active ProxyShare residential sub-account (`ps-...` username & password)
+ * when a user pastes their ProxyShare `app_key` or `fetch-proxy/api?app_key=...` URL.
+ */
+export async function resolveProxyShareSubAccountFromAppKey(appKey) {
+  const k = extractProxyShareAppKey(appKey);
+  if (!k) return null;
+  const url = `https://api.proxyshare.com/io/whitelist-account/list?app_key=${encodeURIComponent(k)}`;
+  const res = await fetch(url, {
+    headers: { accept: 'application/json' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    throw new Error(`ProxyShare API responded HTTP ${res.status}. Paste your ProxyShare Username (ps-...) & Password instead.`);
+  }
+  const json = await res.json();
+  const list = Array.isArray(json?.data?.list) ? json.data.list : [];
+  const chosen =
+    list.find((item) => Number(item?.product_type) === 9 && item?.username && item?.password) ||
+    list.find((item) => item?.username && item?.password);
+  if (!chosen) {
+    throw new Error(
+      'No residential sub-account found on this ProxyShare key. Create a sub-account in ProxyShare or paste Username (ps-...) & Password.'
+    );
+  }
+  return {
+    proxyShareUser: String(chosen.username).trim(),
+    proxySharePass: String(chosen.password).trim(),
+  };
+}
+
+export function normalizeProxyShareUserAndPass(rawUser, rawPass) {
+  let u = String(rawUser ?? '').trim();
+  let p = rawPass !== undefined ? String(rawPass ?? '').trim() : undefined;
+
+  if (u && !extractProxyShareAppKey(u)) {
+    let clean = u.replace(/^(https?|socks5|socks4):\/\//i, '');
+    /* Handle user:pass@proxy.proxyshare.com:5959 format */
+    const atIdx = clean.lastIndexOf('@');
+    if (atIdx > 0) {
+      const authPart = clean.slice(0, atIdx);
+      const colonIdx = authPart.indexOf(':');
+      if (colonIdx > 0) {
+        u = authPart.slice(0, colonIdx).trim();
+        if (!p) p = authPart.slice(colonIdx + 1).trim();
+      } else {
+        u = authPart.trim();
+      }
+    } else if (clean.includes(':')) {
+      /* Handle proxy.proxyshare.com:5959:ps-xxx_area-US...:pass or ps-xxx:pass */
+      const parts = clean.split(':');
+      if (parts.length >= 4) {
+        u = parts[2].trim();
+        if (!p) p = parts.slice(3).join(':').trim();
+      } else if (parts.length === 2) {
+        u = parts[0].trim();
+        if (!p) p = parts[1].trim();
+      }
+    }
+    /* Strip any `_area-US_state-..._city-..._session-..._life-...` suffix down to the base `ps-...` username */
+    u = u.replace(/_(?:area|country|state|city|session|life)-.*$/i, '').trim();
+  }
+  return { proxyShareUser: u, proxySharePass: p };
+}
+
 const DEFAULT_MOSTLOGIN_URL = 'http://127.0.0.1:30898';
 
 function isEndpointUrlLike(val) {
@@ -91,6 +179,17 @@ export function getApiKeysMaskedStatus(mostLoginInfo = {}) {
   const claudeToken = String(process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY || '').trim();
   const lokiUser = String(process.env.LOKI_PROXY_USER || '').trim();
   const lokiPass = String(process.env.LOKI_PROXY_PASSWORD || '').trim();
+  const proxyShareUser = String(process.env.PROXYSHARE_USER || '').trim();
+  const proxySharePass = String(process.env.PROXYSHARE_PASSWORD || '').trim();
+  const rawProvider = String(process.env.SFBOT_PROXY_PROVIDER || '').trim().toLowerCase();
+  const proxyProvider =
+    rawProvider === 'proxyshare'
+      ? 'proxyshare'
+      : rawProvider === 'loki'
+        ? 'loki'
+        : !lokiUser && proxyShareUser
+          ? 'proxyshare'
+          : 'loki';
 
   const rawMostKey = String(process.env.MOSTLOGIN_API_KEY || '').trim();
   const manualMostKey = rawMostKey && !isEndpointUrlLike(rawMostKey) ? rawMostKey : '';
@@ -106,9 +205,13 @@ export function getApiKeysMaskedStatus(mostLoginInfo = {}) {
   return {
     claudeKeySet: Boolean(claudeToken),
     claudeKeyPreview: maskSecretPreview(claudeToken),
+    proxyProvider,
     lokiUser,
     lokiPassSet: Boolean(lokiPass),
     lokiPassPreview: maskSecretPreview(lokiPass),
+    proxyShareUser,
+    proxySharePassSet: Boolean(proxySharePass),
+    proxySharePassPreview: maskSecretPreview(proxySharePass),
     mostLoginUrl,
     mostLoginKeySet: Boolean(effectiveMostKey),
     mostLoginManualKeySet: Boolean(manualMostKey),
@@ -121,7 +224,19 @@ export function getApiKeysMaskedStatus(mostLoginInfo = {}) {
  * Updates editable API keys in DATA_ROOT/.env without echoing secrets or disturbing other keys.
  * Pass `undefined` for any field to leave its existing value unchanged; pass `""` to clear it.
  */
-export function updateEnvApiKeys({ claudeKey, lokiUser, lokiPass, mostLoginUrl, mostLoginKey } = {}, mostLoginInfo = {}) {
+export function updateEnvApiKeys(
+  {
+    claudeKey,
+    proxyProvider,
+    lokiUser,
+    lokiPass,
+    proxyShareUser,
+    proxySharePass,
+    mostLoginUrl,
+    mostLoginKey,
+  } = {},
+  mostLoginInfo = {}
+) {
   loadDotEnv();
   const file = resolveDataPath('.env');
   ensureDir(path.dirname(file));
@@ -153,6 +268,10 @@ export function updateEnvApiKeys({ claudeKey, lokiUser, lokiPass, mostLoginUrl, 
   if (claudeKey !== undefined) {
     updates.set('ANTHROPIC_AUTH_TOKEN', String(claudeKey).trim());
   }
+  if (proxyProvider !== undefined) {
+    const cleanProv = String(proxyProvider).trim().toLowerCase() === 'proxyshare' ? 'proxyshare' : 'loki';
+    updates.set('SFBOT_PROXY_PROVIDER', cleanProv);
+  }
   if (lokiUser !== undefined || lokiPass !== undefined) {
     const parsed = normalizeLokiUserAndPass(
       lokiUser !== undefined ? lokiUser : process.env.LOKI_PROXY_USER || '',
@@ -163,6 +282,18 @@ export function updateEnvApiKeys({ claudeKey, lokiUser, lokiPass, mostLoginUrl, 
     }
     if (parsed.lokiPass !== undefined) {
       updates.set('LOKI_PROXY_PASSWORD', parsed.lokiPass);
+    }
+  }
+  if (proxyShareUser !== undefined || proxySharePass !== undefined) {
+    const parsedPs = normalizeProxyShareUserAndPass(
+      proxyShareUser !== undefined ? proxyShareUser : process.env.PROXYSHARE_USER || '',
+      proxySharePass
+    );
+    if (proxyShareUser !== undefined) {
+      updates.set('PROXYSHARE_USER', parsedPs.proxyShareUser);
+    }
+    if (parsedPs.proxySharePass !== undefined) {
+      updates.set('PROXYSHARE_PASSWORD', parsedPs.proxySharePass);
     }
   }
 
