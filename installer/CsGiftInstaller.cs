@@ -69,8 +69,13 @@ namespace CsGiftLauncher
             return "https://nodejs.org/dist/" + NodeVersion + "/node-" + NodeVersion + "-win-x64.zip";
         }
 
+        public static string OverrideRoot;
+        public static int OverridePort;
+
         public static string InstallRoot()
         {
+            if (!string.IsNullOrWhiteSpace(OverrideRoot))
+                return Path.GetFullPath(OverrideRoot.Trim());
             string overrideDir = Environment.GetEnvironmentVariable("CSGIFT_INSTALL_ROOT");
             if (!string.IsNullOrWhiteSpace(overrideDir))
                 return Path.GetFullPath(overrideDir.Trim());
@@ -79,6 +84,8 @@ namespace CsGiftLauncher
 
         public static int Port()
         {
+            if (OverridePort > 1000 && OverridePort < 65535)
+                return OverridePort;
             string raw = Environment.GetEnvironmentVariable("CSGIFT_PORT");
             int p;
             if (!string.IsNullOrWhiteSpace(raw) && int.TryParse(raw.Trim(), out p) && p > 1000 && p < 65535)
@@ -153,11 +160,18 @@ namespace CsGiftLauncher
             bool isSupervisor = false;
             bool forceInstall = false;
             bool headlessInstall = false;
-            foreach (string a in args)
+            for (int i = 0; i < args.Length; i++)
             {
+                string a = args[i];
                 if (string.Equals(a, "--supervisor", StringComparison.OrdinalIgnoreCase)) isSupervisor = true;
-                if (string.Equals(a, "--reinstall", StringComparison.OrdinalIgnoreCase) || string.Equals(a, "--install", StringComparison.OrdinalIgnoreCase)) forceInstall = true;
-                if (string.Equals(a, "--headless-install", StringComparison.OrdinalIgnoreCase)) headlessInstall = true;
+                else if (string.Equals(a, "--reinstall", StringComparison.OrdinalIgnoreCase) || string.Equals(a, "--install", StringComparison.OrdinalIgnoreCase)) forceInstall = true;
+                else if (string.Equals(a, "--headless-install", StringComparison.OrdinalIgnoreCase)) headlessInstall = true;
+                else if (string.Equals(a, "--root", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length) AppConfig.OverrideRoot = args[++i];
+                else if (string.Equals(a, "--port", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                {
+                    int parsedPort;
+                    if (int.TryParse(args[++i], out parsedPort)) AppConfig.OverridePort = parsedPort;
+                }
             }
 
             if (isSupervisor)
@@ -524,10 +538,10 @@ namespace CsGiftLauncher
                 ProcessStartInfo supPsi = new ProcessStartInfo
                 {
                     FileName = supExe,
-                    Arguments = "--supervisor",
+                    Arguments = "--supervisor --root \"" + root + "\" --port " + port,
                     WorkingDirectory = root,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
                 };
                 Process.Start(supPsi);
 
