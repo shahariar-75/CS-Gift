@@ -37,6 +37,7 @@ const { values: o, positionals } = parseArgs({
     headless: { type: 'boolean', default: false },
     timeout: { type: 'string' },
     port: { type: 'string' },
+    host: { type: 'string' },
     'ix-profile-id': { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   },
@@ -55,7 +56,10 @@ async function main() {
 
   if (cmd === 'dashboard') {
     const { startDashboard } = await import('../src/dashboard.js');
-    startDashboard({ port: o.port ? Number(o.port) : 3847 });
+    startDashboard({
+      port: o.port ? Number(o.port) : 3847,
+      host: o.host || process.env.SFBOT_HOST || '0.0.0.0',
+    });
     return;
   }
 

@@ -36,6 +36,9 @@ namespace CsGiftLauncher
         [DllImport("user32.dll")]
         public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, int wParam, int lParam);
 
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
         [DllImport("gdi32.dll")]
         public static extern IntPtr CreateRoundRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect, int nWidthEllipse, int nHeightEllipse);
     }
@@ -43,7 +46,8 @@ namespace CsGiftLauncher
     internal static class AppConfig
     {
         public const int RestartExitCode = 75;
-        public const string NodeVersion = "v22.14.0";
+        // Pin Node 24 LTS so every user runs the exact same engine & node:sqlite features as the dev machine
+        public const string NodeVersion = "v24.24.0";
 
         // Encoded channel coordinates — never displayed anywhere in UI or error dialogs
         private static readonly string EncOwner = "c2hhaGFyaWFyLTc1";
@@ -209,7 +213,29 @@ namespace CsGiftLauncher
                 return;
             }
 
-            Application.Run(new InstallerForm(forceInstall || !isInstalled));
+            // Prevent accidental double-launch races if user double-clicks CS-GIFT-Setup.exe twice rapidly
+            bool createdSetupMutex;
+            using (Mutex setupMutex = new Mutex(true, @"Local\CSGiftSetupUI_" + port, out createdSetupMutex))
+            {
+                if (!createdSetupMutex)
+                {
+                    try
+                    {
+                        Process cur = Process.GetCurrentProcess();
+                        foreach (Process p in Process.GetProcessesByName(cur.ProcessName))
+                        {
+                            if (p.Id != cur.Id && p.MainWindowHandle != IntPtr.Zero)
+                            {
+                                NativeMethods.SetForegroundWindow(p.MainWindowHandle);
+                                break;
+                            }
+                        }
+                    }
+                    catch { }
+                    return;
+                }
+                Application.Run(new InstallerForm(forceInstall || !isInstalled));
+            }
         }
     }
 
@@ -289,10 +315,11 @@ namespace CsGiftLauncher
                 int exitCode = 0;
                 try
                 {
+                    // Bind 127.0.0.1 loopback by default so Windows Defender Firewall never pops up an admin prompt on user PCs
                     ProcessStartInfo psi = new ProcessStartInfo
                     {
                         FileName = nodeExe,
-                        Arguments = "\"" + sfbotJs + "\" dashboard --port " + port,
+                        Arguments = "\"" + sfbotJs + "\" dashboard --port " + port + " --host 127.0.0.1",
                         WorkingDirectory = appDir,
                         UseShellExecute = false,
                         CreateNoWindow = true,
@@ -416,6 +443,7 @@ namespace CsGiftLauncher
 
                         string[] subDirs = Directory.GetDirectories(tempNodeUnpack);
                         string innerNode = subDirs.Length > 0 ? subDirs[0] : tempNodeUnpack;
+                        StopProcessesInsideFolder(nodeDir);
                         if (Directory.Exists(nodeDir))
                         {
                             try { Directory.Delete(nodeDir, true); } catch { }
@@ -727,6 +755,30 @@ namespace CsGiftLauncher
                 scType.InvokeMember("Description", BindingFlags.SetProperty, null, shortcut, new object[] { "Launch CS GIFT Dashboard" });
                 scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { targetExe + ",0" });
                 scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
+            }
+            catch { }
+        }
+
+        private static void StopProcessesInsideFolder(string folderPath)
+        {
+            try
+            {
+                string fullFolder = Path.GetFullPath(folderPath).TrimEnd('\\') + "\\";
+                int selfId = Process.GetCurrentProcess().Id;
+                foreach (Process p in Process.GetProcessesByName("node"))
+                {
+                    try
+                    {
+                        if (p.Id == selfId) continue;
+                        string exe = p.MainModule != null ? p.MainModule.FileName : "";
+                        if (!string.IsNullOrEmpty(exe) && exe.StartsWith(fullFolder, StringComparison.OrdinalIgnoreCase))
+                        {
+                            p.Kill();
+                            p.WaitForExit(3000);
+                        }
+                    }
+                    catch { }
+                }
             }
             catch { }
         }

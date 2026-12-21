@@ -229,9 +229,11 @@ function copyRecursiveClean(src, dest, { skipNames = new Set() } = {}) {
 function runNpmInstallInDir(targetDir) {
   const nodeDir = path.dirname(process.execPath);
   const npmCliJs = path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  const childEnv = { ...process.env, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' };
   if (fs.existsSync(npmCliJs)) {
     const r = spawnSync(process.execPath, [npmCliJs, 'ci', '--omit=dev', '--no-audit', '--no-fund'], {
       cwd: targetDir,
+      env: childEnv,
       windowsHide: true,
       encoding: 'utf8',
     });
@@ -240,12 +242,18 @@ function runNpmInstallInDir(targetDir) {
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   const localNpmCmd = path.join(nodeDir, npmCmd);
   const bin = fs.existsSync(localNpmCmd) ? localNpmCmd : npmCmd;
-  const r2 = spawnSync(bin, ['ci', '--omit=dev', '--no-audit', '--no-fund'], {
-    cwd: targetDir,
-    shell: process.platform === 'win32',
-    windowsHide: true,
-    encoding: 'utf8',
-  });
+  const cmdStr = process.platform === 'win32' ? `"${bin}" ci --omit=dev --no-audit --no-fund` : bin;
+  const r2 = spawnSync(
+    cmdStr,
+    process.platform === 'win32' ? [] : ['ci', '--omit=dev', '--no-audit', '--no-fund'],
+    {
+      cwd: targetDir,
+      env: childEnv,
+      shell: process.platform === 'win32',
+      windowsHide: true,
+      encoding: 'utf8',
+    }
+  );
   if (r2.status !== 0) {
     throw new Error('Package update step failed while installing dependencies.');
   }

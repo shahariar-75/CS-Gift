@@ -515,7 +515,7 @@ export function validateSignupRow(data) {
   if (!String(data.proxy || '').trim()) {
     loadDotEnv();
     if (!process.env.LOKI_PROXY_USER || !process.env.LOKI_PROXY_PASSWORD) {
-      issues.push('Missing proxy (host:port:user:pass), and Loki proxy is not configured');
+      issues.push('Missing proxy (add proxy in sheet or enter Loki Proxy Username & Password in top-bar Keys)');
     }
   }
   return issues;

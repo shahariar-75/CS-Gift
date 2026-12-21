@@ -4,6 +4,7 @@
  * The API key is the one MostLogin stores after Local API is authorized.
  */
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -24,7 +25,40 @@ function baseUrl() {
 }
 
 function dbPath() {
-  return process.env.MOSTLOGIN_DB || path.join(os.homedir(), 'AppData', 'Roaming', 'MostLogin', 'db.sqlite');
+  if (process.env.MOSTLOGIN_DB) return process.env.MOSTLOGIN_DB;
+  const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  return path.join(appData, 'MostLogin', 'db.sqlite');
+}
+
+function queryMostLoginSqlite(runFn) {
+  const p = dbPath();
+  if (!fs.existsSync(p)) return null;
+  try {
+    const db = new DatabaseSync(p, { readOnly: true });
+    try {
+      return runFn(db);
+    } finally {
+      db.close();
+    }
+  } catch {
+    /* Fallback to a short-lived temp copy if MostLogin currently holds an exclusive/WAL lock on db.sqlite */
+    const snap = path.join(os.tmpdir(), `csgift-ml-${process.pid}-${Date.now()}.sqlite`);
+    try {
+      fs.copyFileSync(p, snap);
+      if (fs.existsSync(`${p}-wal`)) fs.copyFileSync(`${p}-wal`, `${snap}-wal`);
+      const db2 = new DatabaseSync(snap, { readOnly: true });
+      try {
+        return runFn(db2);
+      } finally {
+        db2.close();
+      }
+    } catch {
+      return null;
+    } finally {
+      try { fs.rmSync(snap, { force: true }); } catch {}
+      try { fs.rmSync(`${snap}-wal`, { force: true }); } catch {}
+    }
+  }
 }
 
 let cachedApiKey = '';
@@ -43,9 +77,9 @@ export function mostLoginApiKey({ forceRefresh = false } = {}) {
     return cachedApiKey;
   }
   try {
-    const db = new DatabaseSync(dbPath(), { readOnly: true });
-    const row = db.prepare("SELECT value FROM client_settings WHERE key = 'apiKey'").get();
-    db.close();
+    const row = queryMostLoginSqlite((db) =>
+      db.prepare("SELECT value FROM client_settings WHERE key = 'apiKey'").get()
+    );
     if (!row?.value) return '';
     const parsed = JSON.parse(row.value);
     cachedApiKey = trim(parsed);
@@ -63,9 +97,10 @@ function installedCoreVersions() {
     return cachedCoreVersions;
   }
   try {
-    const db = new DatabaseSync(dbPath(), { readOnly: true });
-    const rows = db.prepare("SELECT core_version FROM core_product WHERE product = 'chrome'").all();
-    db.close();
+    const rows =
+      queryMostLoginSqlite((db) =>
+        db.prepare("SELECT core_version FROM core_product WHERE LOWER(product) = 'chrome'").all()
+      ) || [];
     const versions = [...new Set(rows.map((r) => String(r.core_version || '').trim()).filter((v) => /^\d+$/.test(v)))];
     versions.sort((a, b) => Number(b) - Number(a));
     if (versions.length) {
@@ -74,9 +109,9 @@ function installedCoreVersions() {
       return versions;
     }
   } catch {
-    /* use a recent kernel the client is likely to have */
+    /* use recent kernels the client is likely to have */
   }
-  return ['156', '150'];
+  return ['158', '157', '156', '155', '154', '152', '150', '148', '145', '140', '136'];
 }
 
 export function profileDisplayName(data) {
@@ -242,9 +277,26 @@ async function resolveFolderId() {
   if (cachedFolderId && Date.now() - cachedFolderIdAt < 120_000) {
     return cachedFolderId;
   }
-  const id = await fetchAndCacheFolderId({ timeoutMs: 30_000 });
-  if (!id) throw new Error('MostLogin has no folder. Create a folder in MostLogin, then try again.');
-  return id;
+  let id = await fetchAndCacheFolderId({ timeoutMs: 30_000 });
+  if (!id) {
+    /* Brand-new MostLogin installs may start with 0 folders — auto-create a default "CS GIFT" folder */
+    for (const ep of ['/api/folder/create', '/api/folder/add', '/api/folder/createFolder']) {
+      const created = await post(ep, { title: 'CS GIFT', name: 'CS GIFT' }, { timeoutMs: 10_000 }).catch(() => null);
+      const cid = trim(created?.id || created?.data?.id);
+      if (cid) {
+        id = cid;
+        break;
+      }
+    }
+    if (!id) {
+      id = await fetchAndCacheFolderId({ timeoutMs: 10_000 });
+    }
+  }
+  if (id) {
+    cachedFolderId = id;
+    cachedFolderIdAt = Date.now();
+  }
+  return id || '0';
 }
 
 function mostLoginProxyBody(profileId, proxy) {
@@ -272,12 +324,20 @@ export async function createMostLoginProfile({ data, sheetContext }) {
   for (const coreVersion of cores) {
     let profileId = '';
     try {
-      const created = await post('/api/profile/quickCreateProfile', {
+      const createPayload = {
         os: 'Win32',
         product: 'chrome',
         title: name,
-        folderId,
         coreVersion: String(coreVersion),
+      };
+      if (folderId && folderId !== '0') {
+        createPayload.folderId = folderId;
+      }
+      let created = await post('/api/profile/quickCreateProfile', createPayload).catch(async (e) => {
+        if (folderId === '0') {
+          return await post('/api/profile/quickCreateProfile', { ...createPayload, folderId: '0' });
+        }
+        throw e;
       });
       profileId = trim(created?.id);
       if (!/^[0-9a-f]{32}$/i.test(profileId)) {
