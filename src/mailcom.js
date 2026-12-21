@@ -28,7 +28,8 @@ const PASSWORD_FIELDS = [
 ];
 
 const VERIFY_SUBJECT = /please verify your email/i;
-const VERIFY_LINK = /verify\s*(?:your\s*|my\s*)?email(?:\s*address)?|confirm\s*(?:your\s*)?email/i;
+const VERIFY_LINK =
+  /verify\s*(?:your\s*|my\s*)?(?:email|account|address)?(?:\s*address|\s*now)?|confirm\s*(?:your\s*|my\s*)?(?:email|account|address)/i;
 
 const MAIL_SIGNUP_OR_WRONG_URL_RE =
   /(?:^https?:\/\/signup\.mail\.com\b)|\/(?:sign-?up|register|registration|create-?account|mail\/create-email-account|premium-?mail)\b/i;
@@ -120,10 +121,13 @@ function safePageUrl(target) {
  * ever false-matching hexadecimal `sid=...` query strings (which frequently contain "ad").
  */
 const AD_HOST_RE =
-  /(?:^|\.)(?:dl-mail\.com|otta\.mail\.com|ads?\.mail\.com|adserver\.mail\.com|uimserv\.net|adition\.com|yieldlab\.net|stroeer\.de|googlesyndication\.com|doubleclick\.net|googleadservices\.com|googletagservices\.com|criteo\.(?:com|net)|pubmatic\.com|rubiconproject\.com|openx\.net|adnxs\.com|taboola\.com|outbrain\.com|amazon-adsystem\.com|smartadserver\.com|moatads\.com|btloader\.com|2mdn\.net)$/i;
+  /(?:^|\.)(?:dl-mail\.com|otta\.mail\.com|ads?\.mail\.com|adserver\.mail\.com|ads?\.gmx\.[a-z.]+|uimserv\.net|adition\.com|yieldlab\.net|stroeer\.de|googlesyndication\.com|doubleclick\.net|googleadservices\.com|googletagservices\.com|googletagmanager\.com|google-analytics\.com|criteo\.(?:com|net)|pubmatic\.com|rubiconproject\.com|openx\.net|adnxs\.com|taboola\.com|outbrain\.com|amazon-adsystem\.com|smartadserver\.com|moatads\.com|btloader\.com|2mdn\.net|casalemedia\.com|indexww\.com|3lift\.com|adsrvr\.org|bidswitch\.net|mathtag\.com|rlcdn\.com|demdex\.net|krxd\.net|scorecardresearch\.com|quantserve\.com|iasds01\.com)$/i;
 
 const AD_TOKEN_RE =
   /(?:^|[^a-z0-9])(?:ads?|adslot|ad-slot|adserver|adition|adframe|adcontainer|ad-container|adsby|google_ads|safeframe|doubleclick|googlesyndication|uimserv|yieldlab|criteo|pubmatic|rubicon|taboola|outbrain|banner|skyscraper|leaderboard|sponsor|fif|utif)(?:[^a-z0-9]|$)/i;
+
+const MAIL_CONTENT_FRAME_NAME_RE =
+  /^(?:mail|3c|webmail|thirdPartyFrame_mail|detail|mail-detail|maildetail|mailbody|message|msgbody|body|preview|reader)/i;
 
 /**
  * Tracks non-core child frames (such as `about:blank` ad slots hanging mid-navigation)
@@ -132,12 +136,16 @@ const AD_TOKEN_RE =
 const hangingFrameSkipUntil = new WeakMap();
 
 function isCoreWebmailHost(hostname) {
-  return /^(?:3c-[a-z0-9-]*|navigator[a-z0-9-]*|webmail[a-z0-9-]*)\.mail\.com$/i.test(String(hostname || ''));
+  return /^(?:(?:3c-[a-z0-9-]*|navigator[a-z0-9-]*|webmail[a-z0-9-]*|bap[a-z0-9.-]*)\.(?:mail\.com|gmx\.com|gmx\.net|ui-portal\.de))$/i.test(
+    String(hostname || '')
+  );
 }
 
 /**
  * True when a child `Frame` is an advertisement or third-party tracker iframe that
  * mail.com embeds above/beside the inbox list and on the homepage.
+ * IMPORTANT: Never exclude `*.gmx.com` / `*.gmx.net` / `*.ui-portal.de` or other reading-pane
+ * sandbox frames where mail.com renders the opened email HTML body!
  */
 export function isLikelyAdFrame(frame) {
   if (!frame) return true;
@@ -157,7 +165,11 @@ export function isLikelyAdFrame(frame) {
     return true;
   }
 
-  if (fName && AD_TOKEN_RE.test(fName) && !/^(?:mail|3c|webmail|thirdPartyFrame_mail|detail|mailbody)$/i.test(fName)) {
+  if (fName && MAIL_CONTENT_FRAME_NAME_RE.test(fName)) {
+    return false;
+  }
+
+  if (fName && AD_TOKEN_RE.test(fName)) {
     return true;
   }
 
@@ -166,8 +178,8 @@ export function isLikelyAdFrame(frame) {
   }
 
   if (/^(?:chrome-error|edge-error):/i.test(fUrl)) {
-    /* Sub-frame network errors inside an already-open page are dead ad iframes unless explicitly named as the mail client */
-    return !/^(?:3c|mail|webmail|app|thirdPartyFrame_mail|detail|mailbody)/i.test(fName);
+    /* Sub-frame network errors inside an already-open page are dead ad iframes unless explicitly named as a mail/detail frame */
+    return !MAIL_CONTENT_FRAME_NAME_RE.test(fName);
   }
 
   try {
@@ -177,13 +189,11 @@ export function isLikelyAdFrame(frame) {
 
     if (AD_HOST_RE.test(host)) return true;
 
-    /* Skip any non-mail.com third-party iframe inside mail.com tabs (ads, trackers, CMP pixels) */
-    if (!(host === 'mail.com' || host.endsWith('.mail.com') || host.endsWith('.ui-portal.de'))) {
-      return true;
-    }
-
-    /* Never classify core navigator / 3c mail client paths as ad frames (even if query `sid` has hex "ad") */
+    /* Never classify core navigator / 3c / gmx mail client or mailbody paths as ad frames (even if query `sid` has hex "ad") */
     if (isCoreWebmailHost(host) && !AD_TOKEN_RE.test(pathname)) {
+      return false;
+    }
+    if (/mailbody|mail-detail|message|mail\/client/i.test(pathname)) {
       return false;
     }
 
@@ -263,7 +273,7 @@ async function evalFrameFast(frame, pageFunction, arg = undefined, timeoutMs = 1
         }
       }
       if (recordSkip) {
-        hangingFrameSkipUntil.set(targetFrame, { url: startUrl, until: Date.now() + 8000 });
+        hangingFrameSkipUntil.set(targetFrame, { url: startUrl, until: Date.now() + 2500 });
       }
       return null;
     }
@@ -1516,8 +1526,8 @@ async function ensureHealthyInboxPage(inbox, shouldStop, log) {
 }
 
 /**
- * Unwraps mail.com's `deref-mail.com/.../dereferrer/?redirectUrl=...` wrapper so we can
- * both deduplicate expired links accurately and bypass broken deref-mail.com proxy hops.
+ * Unwraps mail.com / GMX `deref-mail.com` & `deref-gmx.com/r/?to=...` wrappers so we can
+ * both deduplicate expired links accurately and bypass broken dereferrer proxy hops.
  */
 export function unwrapVerificationHref(href) {
   const s = String(href || '').trim();
@@ -1527,8 +1537,14 @@ export function unwrapVerificationHref(href) {
     if (/creditstrong\.com$/i.test(u.hostname)) return u.href;
     const isMailDeref =
       /(?:^|\.)deref-(?:mail|gmx|web)\.[a-z.]+$/i.test(u.hostname) ||
-      (/mail\.com$/i.test(u.hostname) && /dereferrer|redirect/i.test(u.pathname));
-    const redir = u.searchParams.get('redirectUrl') || u.searchParams.get('url') || u.searchParams.get('target') || '';
+      (/(?:mail\.com|gmx\.[a-z.]+)$/i.test(u.hostname) && /(?:dereferrer|redirect|^\/r\/)/i.test(u.pathname));
+    const redir =
+      u.searchParams.get('to') ||
+      u.searchParams.get('redirectUrl') ||
+      u.searchParams.get('url') ||
+      u.searchParams.get('target') ||
+      u.searchParams.get('u') ||
+      '';
     if (redir) {
       const inner = new URL(redir);
       if (/^https?:$/i.test(inner.protocol) && (isMailDeref || /creditstrong\.com$/i.test(inner.hostname))) {
@@ -1608,8 +1624,13 @@ async function locateVerificationSubjectInFrames(
             if (!isVis(el) || isAdNode(el)) continue;
             const rect = el.getBoundingClientRect();
             if (rect.height > 165) continue;
-            const label = `${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`.trim();
-            const own = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+            const label = `${el.getAttribute('title') || ''} ${el.getAttribute('aria-label') || ''}`
+              .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+              .trim();
+            const own = (el.innerText || el.textContent || '')
+              .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
+              .replace(/\s+/g, ' ')
+              .trim();
             const combined = `${label} ${own}`.trim();
             if (!combined || combined.length > 260) continue;
             const matchesVerifySubject =
@@ -1758,22 +1779,23 @@ async function hasVerificationSubject(page) {
 }
 
 /**
- * Parallel, shadow-DOM-piercing, ad-blind scan across all non-ad frames (including nested
- * `mailbody` / `about:srcdoc` / `about:blank` reading-pane iframes) for the "Verify Email" link.
+ * Parallel, shadow-DOM-piercing scan across all non-ad frames (including `*.gmx.com`,
+ * `mailbody`, `about:srcdoc`, and `about:blank` reading-pane iframes) for the green "Verify Email" button.
  */
 async function locateVerifyLinkInFrames(page, { excludeHrefs = null, dispatchDomClick = false } = {}) {
   const excludedList = excludeHrefs instanceof Set ? [...excludeHrefs] : [];
-  const frames = getNonAdMailFrames(page);
+  /* Always includeSkipped=true here so a newly loaded reading-pane iframe is never missed;
+     raceFramesFirstTruthy resolves in ~10ms as soon as the reading-pane frame answers! */
+  const frames = getNonAdMailFrames(page, { includeSkipped: true });
+  const markerId = `vbtn_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
 
-  /* First look for an actionable (non-excluded) Verify Email link across all frames in parallel */
+  /* First look for an actionable (non-excluded) external Verify Email link across all frames in parallel */
   const validHit = await raceFramesFirstTruthy(frames, async (frame) => {
     const res = await evalFrameFast(
       frame,
-      ({ verifyLinkReSrc, excludedArr, fireDom }) => {
+      ({ verifyLinkReSrc, excludedArr, fireDom, tagMarker }) => {
         const verifyLinkRe = new RegExp(verifyLinkReSrc, 'i');
         const excludedSet = new Set(excludedArr || []);
-        const adRe =
-          /(?:^|[^a-z0-9])(?:ads?|adslot|ad-slot|adcontainer|ad-container|list-mail-ad|mail-ad|adsby|adition|banner|sponsor|promoted|advertisement|skyscraper)(?:[^a-z0-9]|$)/i;
 
         const unwrap = (rawHref) => {
           const s = String(rawHref || '').trim();
@@ -1783,9 +1805,14 @@ async function locateVerifyLinkInFrames(page, { excludeHrefs = null, dispatchDom
             if (/creditstrong\.com$/i.test(u.hostname)) return u.href;
             const isDeref =
               /(?:^|\.)deref-(?:mail|gmx|web)\.[a-z.]+$/i.test(u.hostname) ||
-              (/mail\.com$/i.test(u.hostname) && /dereferrer|redirect/i.test(u.pathname));
+              (/(?:mail\.com|gmx\.[a-z.]+)$/i.test(u.hostname) && /(?:dereferrer|redirect|^\/r\/)/i.test(u.pathname));
             const redir =
-              u.searchParams.get('redirectUrl') || u.searchParams.get('url') || u.searchParams.get('target') || '';
+              u.searchParams.get('to') ||
+              u.searchParams.get('redirectUrl') ||
+              u.searchParams.get('url') ||
+              u.searchParams.get('target') ||
+              u.searchParams.get('u') ||
+              '';
             if (redir) {
               const inner = new URL(redir);
               if (/^https?:$/i.test(inner.protocol) && (isDeref || /creditstrong\.com$/i.test(inner.hostname))) {
@@ -1798,54 +1825,80 @@ async function locateVerifyLinkInFrames(page, { excludeHrefs = null, dispatchDom
           return '';
         };
 
+        const isInternalWebmailHref = (rawHref, unwrappedHref) => {
+          if (unwrappedHref) return false;
+          try {
+            const u = new URL(rawHref, document.baseURI || location.href);
+            if (!/^https?:$/i.test(u.protocol)) return true;
+            const h = u.hostname.toLowerCase();
+            /* Reject internal mail.com / gmx.com webmail UI links (such as inbox list subject anchors!) */
+            if (/(?:^|\.)(?:mail\.com|gmx\.com|gmx\.net|gmx\.de|ui-portal\.de)$/i.test(h)) {
+              if (!/(?:dereferrer|redirect|^\/r\/)/i.test(u.pathname)) return true;
+            }
+            return false;
+          } catch {
+            return true;
+          }
+        };
+
         const isVis = (el) => {
           if (!(el instanceof HTMLElement)) return false;
           const st = getComputedStyle(el);
           if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') < 0.05) return false;
           const r = el.getBoundingClientRect();
-          return r.width > 10 && r.height > 8;
+          return r.width > 12 && r.height > 8;
         };
-        const parentAcrossShadow = (node) => {
-          if (!node) return null;
-          if (node.parentElement) return node.parentElement;
-          const root = node.getRootNode?.();
-          return root && root.host instanceof HTMLElement ? root.host : null;
-        };
-        const isAdNode = (node) => {
-          let cur = node;
-          let depth = 0;
-          while (cur && depth < 14) {
-            depth += 1;
-            if (cur instanceof HTMLElement) {
-              if (cur.tagName === 'IFRAME' || cur.tagName === 'INS') return true;
-              const meta = `${cur.id || ''} ${typeof cur.className === 'string' ? cur.className : ''} ${cur.getAttribute('aria-label') || ''}`;
-              if (adRe.test(meta)) return true;
-            }
-            cur = parentAcrossShadow(cur);
-          }
-          return false;
+
+        const isGreenishButton = (el) => {
+          const checkBg = (node) => {
+            if (!(node instanceof HTMLElement)) return false;
+            const bg = getComputedStyle(node).backgroundColor || '';
+            const m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+            if (!m) return false;
+            const r = Number(m[1]);
+            const g = Number(m[2]);
+            const b = Number(m[3]);
+            return g >= 110 && g > r + 20 && g > b + 20;
+          };
+          return checkBg(el) || checkBg(el.parentElement);
         };
 
         const candidates = [];
         const visit = (root) => {
-          const nodes = root.querySelectorAll ? root.querySelectorAll('a, [role="link"], button') : [];
+          /* Only inspect real external links (`a[href]`, `area[href]`, `[role="link"]`), never inbox UI buttons */
+          const nodes = root.querySelectorAll ? root.querySelectorAll('a[href], area[href], [role="link"]') : [];
           for (const el of nodes) {
             if (!(el instanceof HTMLElement)) continue;
-            if (!isVis(el) || isAdNode(el)) continue;
-            const rawHref = el instanceof HTMLAnchorElement ? el.href || '' : el.getAttribute('href') || '';
-            if (/^mailto:|^javascript:/i.test(rawHref)) continue;
+            if (!isVis(el)) continue;
+            const rawHref = (
+              el instanceof HTMLAnchorElement || el instanceof HTMLAreaElement
+                ? el.href || ''
+                : el.getAttribute('href') || ''
+            ).trim();
+            if (!rawHref || !/^https?:\/\//i.test(rawHref)) continue;
+
             const unwrapped = unwrap(rawHref);
+            if (isInternalWebmailHref(rawHref, unwrapped)) continue;
+
             const effectiveHref = unwrapped || rawHref;
             const imgAlts = [...el.querySelectorAll('img[alt]')]
               .map((img) => img.getAttribute('alt') || '')
               .join(' ');
             const label = `${el.innerText || el.textContent || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''} ${imgAlts}`
+              .replace(/[\u200B-\u200D\uFEFF\u00AD]/g, '')
               .replace(/\s+/g, ' ')
               .trim();
 
-            if (/unsubscribe|privacy\s+policy|terms\s+of|contact\s+us|manage\s+preferences/i.test(label)) continue;
+            if (
+              /unsubscribe|privacy\s+policy|terms\s+of|contact\s+us|manage\s+preferences|change\s+email|view\s+in\s+browser/i.test(
+                label
+              )
+            ) {
+              continue;
+            }
 
-            const textMatch = verifyLinkRe.test(label);
+            /* Button/CTA label should be concise (not an entire email body container) */
+            const textMatch = label.length <= 95 && verifyLinkRe.test(label);
             const hrefMatch =
               /confirm\/email|verify[-_]?email/i.test(effectiveHref) ||
               (/creditstrong\.com/i.test(effectiveHref) && /confirm|verify|token|email/i.test(effectiveHref));
@@ -1854,12 +1907,19 @@ async function locateVerifyLinkInFrames(page, { excludeHrefs = null, dispatchDom
 
             const excluded =
               (rawHref && excludedSet.has(rawHref)) || (unwrapped && excludedSet.has(unwrapped));
+            const green = isGreenishButton(el);
+            let priority = 3;
+            if (textMatch && green) priority = 0;
+            else if (textMatch && hrefMatch) priority = 1;
+            else if (textMatch) priority = 2;
+
             candidates.push({
               el,
-              href: rawHref || effectiveHref,
+              href: rawHref,
               unwrappedHref: unwrapped,
               excluded,
-              priority: textMatch && hrefMatch ? 0 : textMatch ? 1 : 2,
+              inShadow: el.getRootNode?.() !== document,
+              priority,
             });
           }
           const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
@@ -1880,15 +1940,17 @@ async function locateVerifyLinkInFrames(page, { excludeHrefs = null, dispatchDom
           return { excludedOnly: true, href: best.href, unwrappedHref: best.unwrappedHref };
         }
 
-        /* If mail.com wrapped the verification URL in deref-mail.com, unwrap it directly on the anchor with
-           rel="noreferrer noopener" so clicking opens Credit Strong directly without failing on deref-mail.com! */
-        if (
-          best.unwrappedHref &&
-          best.el instanceof HTMLAnchorElement &&
-          /(?:^|\/\/|\.)deref-(?:mail|gmx|web)\./i.test(best.href)
-        ) {
-          best.el.setAttribute('rel', 'noreferrer noopener');
-          best.el.href = best.unwrappedHref;
+        const clearMarkers = (root) => {
+          const marked = root.querySelectorAll ? root.querySelectorAll('[data-csgift-verify-target]') : [];
+          for (const old of marked) old.removeAttribute('data-csgift-verify-target');
+          const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+          for (const host of all) {
+            if (host.shadowRoot) clearMarkers(host.shadowRoot);
+          }
+        };
+        clearMarkers(document);
+        if (tagMarker) {
+          best.el.setAttribute('data-csgift-verify-target', tagMarker);
         }
 
         best.el.scrollIntoView?.({ block: 'center', inline: 'nearest' });
@@ -1902,15 +1964,21 @@ async function locateVerifyLinkInFrames(page, { excludeHrefs = null, dispatchDom
 
         return {
           excludedOnly: false,
-          href: best.unwrappedHref || best.href,
+          href: best.href,
           rawHref: best.href,
           unwrappedHref: best.unwrappedHref,
+          markerId: tagMarker || '',
           relX,
           relY,
         };
       },
-      { verifyLinkReSrc: VERIFY_LINK.source, excludedArr: excludedList, fireDom: dispatchDomClick },
-      1300
+      {
+        verifyLinkReSrc: VERIFY_LINK.source,
+        excludedArr: excludedList,
+        fireDom: dispatchDomClick,
+        tagMarker: markerId,
+      },
+      1400
     );
     if (!res || res.excludedOnly) return null;
     return { frame, ...res };
@@ -2427,30 +2495,64 @@ async function clickVerifyEmail(context, page, shouldStop, { excludeHrefs = null
     throw new Error('The Verify Email button was not in the message. mail.com is left open.');
   }
   const href = String(hit.href || '').trim();
-  const directUrl = unwrapVerificationHref(href) || href;
+  const directUrl = unwrapVerificationHref(href) || String(hit.unwrappedHref || '').trim() || href;
   const beforeUrl = safePageUrl(page);
   const beforeCount = context.pages().length;
 
-  const pagePt = await framePointToPagePoint(page, hit.frame, hit.relX, hit.relY);
-  if (pagePt) {
-    await page.mouse.move(pagePt.x, pagePt.y, { steps: rand(4, 9) }).catch(() => {});
-    await sleep(rand(120, 280));
-    await page.mouse.click(pagePt.x, pagePt.y, { delay: 45 }).catch(() => {});
-  } else {
-    await locateVerifyLinkInFrames(page, { excludeHrefs, dispatchDomClick: true });
+  /* Click using Playwright's native Locator on `hit.frame` (which scrolls BOTH the 1148px email-body iframe
+     AND 3c-lxa.mail.com's outer scrollable reading pane across cross-origin iframe boundaries!) */
+  let clickedViaLocator = false;
+  const candidateLocators = [
+    hit.markerId ? hit.frame.locator(`[data-csgift-verify-target="${hit.markerId}"]`).first() : null,
+    hit.frame.getByRole('link', { name: VERIFY_LINK }).first(),
+    hit.frame.locator('a[href], [role="link"]').filter({ hasText: VERIFY_LINK }).first(),
+  ].filter(Boolean);
+
+  for (const loc of candidateLocators) {
+    const visible = await loc.isVisible().catch(() => false);
+    if (!visible) continue;
+    await loc.scrollIntoViewIfNeeded({ timeout: 3500 }).catch(() => {});
+    await realClick(page, loc)
+      .then(() => {
+        clickedViaLocator = true;
+      })
+      .catch(async (err) => {
+        if (clickWasInterrupted(err) && /navigation|target closed/i.test(err?.message || '')) {
+          clickedViaLocator = true;
+          return;
+        }
+        await loc
+          .click({ force: true, timeout: 3500 })
+          .then(() => {
+            clickedViaLocator = true;
+          })
+          .catch(() => {});
+      });
+    if (clickedViaLocator) break;
   }
 
-  let firedDomFallback = !pagePt;
-  const deadline = Date.now() + 5500;
+  if (!clickedViaLocator) {
+    const pagePt = await framePointToPagePoint(page, hit.frame, hit.relX, hit.relY);
+    if (pagePt) {
+      await page.mouse.move(pagePt.x, pagePt.y, { steps: rand(4, 9) }).catch(() => {});
+      await sleep(rand(90, 220));
+      await page.mouse.click(pagePt.x, pagePt.y, { delay: 45 }).catch(() => {});
+    } else {
+      await locateVerifyLinkInFrames(page, { excludeHrefs, dispatchDomClick: true });
+    }
+  }
+
+  let firedDomFallback = false;
+  const deadline = Date.now() + 6000;
   while (Date.now() < deadline) {
     checkStop(shouldStop);
     if (context.pages().length > beforeCount) return href || directUrl;
     if (safePageUrl(page) !== beforeUrl) return href || directUrl;
-    if (!firedDomFallback && Date.now() > deadline - 3200) {
+    if (!firedDomFallback && Date.now() > deadline - 3300) {
       firedDomFallback = true;
       await locateVerifyLinkInFrames(page, { excludeHrefs, dispatchDomClick: true });
     }
-    await sleep(320);
+    await sleep(300);
   }
 
   if (directUrl && /^https?:/i.test(directUrl)) {
@@ -2977,8 +3079,8 @@ async function clickNewestOtpSubjectRow(page) {
 }
 
 async function readOtpFromOpenMailFrames(page, excludeCodes) {
-  /* Check nested reading-pane iframes and main mail frames in parallel, completely ignoring hanging ad iframes */
-  const allNonAd = getNonAdMailFrames(page);
+  /* Check nested reading-pane iframes (including *.gmx.com / sandbox frames) and main mail frames in parallel */
+  const allNonAd = getNonAdMailFrames(page, { includeSkipped: true });
   const childFrames = allNonAd.filter((f) => f !== page.mainFrame());
   const orderedFrames = [...childFrames, page.mainFrame()].filter(Boolean);
 
