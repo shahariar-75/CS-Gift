@@ -41,16 +41,38 @@ function maskSecretPreview(val) {
   return `${s.slice(0, 6)}••••${s.slice(-3)}`;
 }
 
+function normalizeLokiUserAndPass(rawUser, rawPass) {
+  let u = String(rawUser ?? '').trim();
+  let p = rawPass !== undefined ? String(rawPass ?? '').trim() : undefined;
+
+  /* If user pasted a full Loki line like host:port:user-zone-...:pass or user:pass into Username, auto-extract cleanly */
+  if (u.includes(':')) {
+    const clean = u.replace(/^(https?|socks5|socks4):\/\//i, '');
+    const parts = clean.split(':');
+    if (parts.length >= 4) {
+      u = parts[2].trim();
+      if (!p) p = parts.slice(3).join(':').trim();
+    } else if (parts.length === 2) {
+      u = parts[0].trim();
+      if (!p) p = parts[1].trim();
+    }
+  }
+  /* Strip any accidental "-zone-custom-..." suffix down to the base Loki user ID */
+  const zoneIdx = u.toLowerCase().indexOf('-zone-');
+  if (zoneIdx > 0) {
+    u = u.slice(0, zoneIdx).trim();
+  }
+  return { lokiUser: u, lokiPass: p };
+}
+
 export function getApiKeysMaskedStatus() {
   loadDotEnv();
   const claudeToken = String(process.env.ANTHROPIC_AUTH_TOKEN || process.env.ANTHROPIC_API_KEY || '').trim();
-  const claudeBaseUrl = String(process.env.ANTHROPIC_BASE_URL || 'https://api.fableaiapi.com').trim();
   const lokiUser = String(process.env.LOKI_PROXY_USER || '').trim();
   const lokiPass = String(process.env.LOKI_PROXY_PASSWORD || '').trim();
   return {
     claudeKeySet: Boolean(claudeToken),
     claudeKeyPreview: maskSecretPreview(claudeToken),
-    claudeBaseUrl,
     lokiUser,
     lokiPassSet: Boolean(lokiPass),
     lokiPassPreview: maskSecretPreview(lokiPass),
@@ -61,25 +83,31 @@ export function getApiKeysMaskedStatus() {
  * Updates editable API keys in DATA_ROOT/.env without echoing secrets or disturbing other keys.
  * Pass `undefined` for any field to leave its existing value unchanged; pass `""` to clear it.
  */
-export function updateEnvApiKeys({ claudeKey, claudeBaseUrl, lokiUser, lokiPass } = {}) {
+export function updateEnvApiKeys({ claudeKey, lokiUser, lokiPass } = {}) {
   loadDotEnv();
   const file = resolveDataPath('.env');
   ensureDir(path.dirname(file));
-  const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split(/\r?\n/) : [];
+  const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/) : [];
 
   const updates = new Map();
+  /* Always ensure default Claude endpoint is set silently behind the scenes */
+  if (!process.env.ANTHROPIC_BASE_URL) {
+    updates.set('ANTHROPIC_BASE_URL', 'https://api.fableaiapi.com');
+  }
   if (claudeKey !== undefined) {
     updates.set('ANTHROPIC_AUTH_TOKEN', String(claudeKey).trim());
   }
-  if (claudeBaseUrl !== undefined) {
-    const cleanUrl = String(claudeBaseUrl).trim() || 'https://api.fableaiapi.com';
-    updates.set('ANTHROPIC_BASE_URL', cleanUrl);
-  }
-  if (lokiUser !== undefined) {
-    updates.set('LOKI_PROXY_USER', String(lokiUser).trim());
-  }
-  if (lokiPass !== undefined) {
-    updates.set('LOKI_PROXY_PASSWORD', String(lokiPass).trim());
+  if (lokiUser !== undefined || lokiPass !== undefined) {
+    const parsed = normalizeLokiUserAndPass(
+      lokiUser !== undefined ? lokiUser : process.env.LOKI_PROXY_USER || '',
+      lokiPass
+    );
+    if (lokiUser !== undefined) {
+      updates.set('LOKI_PROXY_USER', parsed.lokiUser);
+    }
+    if (parsed.lokiPass !== undefined) {
+      updates.set('LOKI_PROXY_PASSWORD', parsed.lokiPass);
+    }
   }
 
   const touched = new Set();

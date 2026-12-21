@@ -448,13 +448,41 @@
     .cs-keys-grid {
       display: flex;
       flex-direction: column;
-      gap: 11px;
-      margin-top: 8px;
+      gap: 13px;
+      margin-top: 12px;
+    }
+    .cs-keys-section {
+      padding: 12px 13px;
+      border-radius: 12px;
+      background: rgba(238, 230, 214, 0.46);
+      border: 1px solid var(--rule-soft);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.72) inset;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .cs-keys-sec-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px dashed var(--rule-soft);
+    }
+    .cs-keys-sec-kicker {
+      font: 700 0.68rem/1.2 var(--font-mono);
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--brass);
+    }
+    .cs-keys-sec-note {
+      font: 400 0.72rem/1.25 var(--font-ui);
+      color: var(--ink-500);
     }
     .cs-keys-row {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 5px;
     }
     .cs-keys-lbl-row {
       display: flex;
@@ -463,28 +491,76 @@
       gap: 8px;
     }
     .cs-keys-lbl-row label {
-      font: 600 0.78rem/1.2 var(--font-ui);
-      color: var(--ink-900);
+      font: 600 0.77rem/1.25 var(--font-ui);
+      color: var(--ink-700);
     }
     .cs-keys-status-tag {
       font: 600 0.66rem/1 var(--font-mono);
-      padding: 2.5px 6px;
+      padding: 3px 7px;
       border-radius: 999px;
       background: rgba(29, 25, 21, 0.065);
+      border: 1px solid var(--rule-soft);
       color: var(--ink-500);
     }
     .cs-keys-status-tag.is-set {
       background: var(--forest-soft);
+      border-color: var(--forest-border);
       color: var(--forest);
     }
     .cs-keys-clear-link {
-      border: 0;
-      background: none;
-      padding: 0;
-      font: 600 0.7rem/1 var(--font-ui);
+      border: 1px solid var(--carmine-border);
+      background: var(--carmine-soft);
+      padding: 2.5px 7px;
+      border-radius: 999px;
+      font: 600 0.66rem/1 var(--font-ui);
       color: var(--carmine);
       cursor: pointer;
-      text-decoration: underline;
+      transition: background-color 140ms ease, color 140ms ease;
+    }
+    .cs-keys-clear-link:hover {
+      background: var(--carmine);
+      color: #FFFDF9;
+    }
+    .cs-secret-input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .cs-keys-grid input[type="text"],
+    .cs-keys-grid input[type="password"] {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      min-height: 40px;
+      padding: 8px 38px 8px 12px;
+      background-color: var(--folio-solid);
+    }
+    .cs-keys-grid input#inpLokiUser {
+      padding-right: 12px;
+    }
+    .cs-eye-btn {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-500);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+    }
+    .cs-eye-btn:hover {
+      background: var(--paper-well-solid);
+      border-color: var(--rule-soft);
+      color: var(--ink-900);
+    }
+    .cs-eye-btn svg {
+      width: 14.5px;
+      height: 14.5px;
     }
 
     /* ──────────────────────────────────────────────────────────
@@ -782,6 +858,7 @@
     }
 
     input[type="text"],
+    input[type="password"],
     input[type="number"],
     input[type="search"],
     input:not([type]),
@@ -4104,40 +4181,61 @@
       <p class="cs-modal-msg">Saved privately on this computer only — never overwritten by software updates.</p>
 
       <div class="cs-keys-grid">
-        <div class="cs-keys-row">
-          <div class="cs-keys-lbl-row">
-            <label for="inpClaudeKey">Claude AI API Key</label>
-            <span style="display:inline-flex;align-items:center;gap:8px">
-              <span class="cs-keys-status-tag" id="tagClaudeKeyStatus">Not set</span>
-              <button type="button" class="cs-keys-clear-link" id="btnClearClaudeKey" hidden>Clear</button>
-            </span>
+        <div class="cs-keys-section">
+          <div class="cs-keys-sec-head">
+            <span class="cs-keys-sec-kicker">Claude AI Helper</span>
+            <span class="cs-keys-sec-note">On-stuck screen rescue</span>
           </div>
-          <input type="password" id="inpClaudeKey" autocomplete="off" placeholder="Paste Claude API key…" />
+          <div class="cs-keys-row">
+            <div class="cs-keys-lbl-row">
+              <label for="inpClaudeKey">Claude API Key</label>
+              <span style="display:inline-flex;align-items:center;gap:6px">
+                <span class="cs-keys-status-tag" id="tagClaudeKeyStatus">Blank</span>
+                <button type="button" class="cs-keys-clear-link" id="btnClearClaudeKey" hidden>Clear</button>
+              </span>
+            </div>
+            <div class="cs-secret-input-wrap">
+              <input type="password" id="inpClaudeKey" autocomplete="off" spellcheck="false" placeholder="Paste Claude API key…" />
+              <button type="button" class="cs-eye-btn" data-toggle-secret="inpClaudeKey" title="Show or hide key" aria-label="Show or hide Claude API key">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div class="cs-keys-row">
-          <div class="cs-keys-lbl-row">
-            <label for="inpClaudeBaseUrl">Claude Base URL</label>
+        <div class="cs-keys-section">
+          <div class="cs-keys-sec-head">
+            <span class="cs-keys-sec-kicker">Loki Proxy</span>
+            <span class="cs-keys-sec-note">Used when sheet proxy cell is blank</span>
           </div>
-          <input type="text" id="inpClaudeBaseUrl" autocomplete="off" placeholder="https://api.fableaiapi.com" />
-        </div>
+          <div class="cs-keys-row">
+            <div class="cs-keys-lbl-row">
+              <label for="inpLokiUser">Loki Proxy Username</label>
+            </div>
+            <input type="text" id="inpLokiUser" autocomplete="off" spellcheck="false" placeholder="Paste Loki username (or full proxy line)…" />
+          </div>
 
-        <div class="cs-keys-row">
-          <div class="cs-keys-lbl-row">
-            <label for="inpLokiUser">Auto-Proxy User (Optional)</label>
+          <div class="cs-keys-row">
+            <div class="cs-keys-lbl-row">
+              <label for="inpLokiPass">Loki Proxy Password</label>
+              <span style="display:inline-flex;align-items:center;gap:6px">
+                <span class="cs-keys-status-tag" id="tagLokiPassStatus">Blank</span>
+                <button type="button" class="cs-keys-clear-link" id="btnClearLokiPass" hidden>Clear</button>
+              </span>
+            </div>
+            <div class="cs-secret-input-wrap">
+              <input type="password" id="inpLokiPass" autocomplete="off" spellcheck="false" placeholder="Paste Loki proxy password…" />
+              <button type="button" class="cs-eye-btn" data-toggle-secret="inpLokiPass" title="Show or hide password" aria-label="Show or hide Loki proxy password">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+              </button>
+            </div>
           </div>
-          <input type="text" id="inpLokiUser" autocomplete="off" placeholder="Leave blank if using proxy column in sheet" />
-        </div>
-
-        <div class="cs-keys-row">
-          <div class="cs-keys-lbl-row">
-            <label for="inpLokiPass">Auto-Proxy Password (Optional)</label>
-            <span style="display:inline-flex;align-items:center;gap:8px">
-              <span class="cs-keys-status-tag" id="tagLokiPassStatus">Not set</span>
-              <button type="button" class="cs-keys-clear-link" id="btnClearLokiPass" hidden>Clear</button>
-            </span>
-          </div>
-          <input type="password" id="inpLokiPass" autocomplete="off" placeholder="Optional auto-proxy password…" />
         </div>
       </div>
 
@@ -8063,6 +8161,7 @@
       clearClaudeKeyPending = false;
       clearLokiPassPending = false;
 
+      $('inpClaudeKey').type = 'password';
       $('inpClaudeKey').value = '';
       $('inpClaudeKey').placeholder = keys.claudeKeySet
         ? `Saved (${keys.claudeKeyPreview || 'configured'}) — paste new key to replace`
@@ -8071,13 +8170,13 @@
       $('tagClaudeKeyStatus').classList.toggle('is-set', Boolean(keys.claudeKeySet));
       $('btnClearClaudeKey').hidden = !keys.claudeKeySet;
 
-      $('inpClaudeBaseUrl').value = keys.claudeBaseUrl || 'https://api.fableaiapi.com';
       $('inpLokiUser').value = keys.lokiUser || '';
 
+      $('inpLokiPass').type = 'password';
       $('inpLokiPass').value = '';
       $('inpLokiPass').placeholder = keys.lokiPassSet
-        ? `Saved (${keys.lokiPassPreview || 'configured'}) — type to replace`
-        : 'Optional auto-proxy password…';
+        ? `Saved (${keys.lokiPassPreview || 'configured'}) — paste to replace`
+        : 'Paste Loki proxy password…';
       $('tagLokiPassStatus').textContent = keys.lokiPassSet ? 'Saved' : 'Blank';
       $('tagLokiPassStatus').classList.toggle('is-set', Boolean(keys.lokiPassSet));
       $('btnClearLokiPass').hidden = !keys.lokiPassSet;
@@ -8119,9 +8218,39 @@
       $('btnClearLokiPass').hidden = true;
     };
 
+    document.querySelectorAll('[data-toggle-secret]').forEach((eyeBtn) => {
+      eyeBtn.addEventListener('click', () => {
+        const target = $(eyeBtn.dataset.toggleSecret);
+        if (!target) return;
+        target.type = target.type === 'password' ? 'text' : 'password';
+      });
+    });
+
+    /* Auto-split if user pastes a full Loki line (host:port:user-zone-...:pass or user:pass) into Loki Proxy Username */
+    $('inpLokiUser').addEventListener('input', () => {
+      const raw = $('inpLokiUser').value.trim();
+      if (!raw.includes(':')) return;
+      const clean = raw.replace(/^(https?|socks5|socks4):\/\//i, '');
+      const parts = clean.split(':');
+      let u = '';
+      let p = '';
+      if (parts.length >= 4) {
+        u = parts[2].trim();
+        p = parts.slice(3).join(':').trim();
+      } else if (parts.length === 2) {
+        u = parts[0].trim();
+        p = parts[1].trim();
+      }
+      if (u) {
+        const z = u.toLowerCase().indexOf('-zone-');
+        if (z > 0) u = u.slice(0, z);
+        $('inpLokiUser').value = u;
+        if (p) $('inpLokiPass').value = p;
+      }
+    });
+
     $('csKeysSaveBtn').onclick = async () => {
       const payload = {
-        claudeBaseUrl: $('inpClaudeBaseUrl').value.trim() || 'https://api.fableaiapi.com',
         lokiUser: $('inpLokiUser').value.trim(),
       };
       const typedClaude = $('inpClaudeKey').value.trim();

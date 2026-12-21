@@ -227,7 +227,6 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
       const body = await readBody(req);
       const payload = {};
       if (body.claudeKey !== undefined) payload.claudeKey = body.claudeKey;
-      if (body.claudeBaseUrl !== undefined) payload.claudeBaseUrl = body.claudeBaseUrl;
       if (body.lokiUser !== undefined) payload.lokiUser = body.lokiUser;
       if (body.lokiPass !== undefined) payload.lokiPass = body.lokiPass;
       const apiKeys = updateEnvApiKeys(payload);
