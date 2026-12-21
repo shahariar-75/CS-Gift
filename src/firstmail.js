@@ -57,11 +57,8 @@ function normalizeLokiUserAndPass(rawUser, rawPass) {
       if (!p) p = parts[1].trim();
     }
   }
-  /* Strip any accidental "-zone-custom-..." suffix down to the base Loki user ID */
-  const zoneIdx = u.toLowerCase().indexOf('-zone-');
-  if (zoneIdx > 0) {
-    u = u.slice(0, zoneIdx).trim();
-  }
+  /* Strip any accidental "-zone-..." or "-session-..." suffix down to the base Loki user ID */
+  u = u.replace(/-(?:zone|session|region|country)-.*$/i, '').trim();
   return { lokiUser: u, lokiPass: p };
 }
 

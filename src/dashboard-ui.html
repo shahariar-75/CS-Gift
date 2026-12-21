@@ -8242,8 +8242,7 @@
         p = parts[1].trim();
       }
       if (u) {
-        const z = u.toLowerCase().indexOf('-zone-');
-        if (z > 0) u = u.slice(0, z);
+        u = u.replace(/-(?:zone|session|region|country)-.*$/i, '').trim();
         $('inpLokiUser').value = u;
         if (p) $('inpLokiPass').value = p;
       }
