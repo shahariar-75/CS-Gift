@@ -195,6 +195,11 @@ export const CARD_MAX_FAILURES_AFTER_WORK = 2;
 
 /* Disabled (false) by default; can be toggled ON/OFF live anytime from the Dashboard */
 let workingCardWait5mEnabled = false;
+let cardOutcomeListener = null;
+
+export function setCardOutcomeListener(fn) {
+  cardOutcomeListener = typeof fn === 'function' ? fn : null;
+}
 
 export function isWorkingCardWait5mEnabled() {
   return workingCardWait5mEnabled;
@@ -1012,7 +1017,7 @@ export function saveSheet(id, { name, columns, rows } = {}) {
         rememberMailboxCredentialsFromSheet(sheet);
       }
       writeJson(sheetPath, sheet);
-      return dedupSummary && dedupSummary.totalCleanedSsns > 0
+      return dedupSummary && (dedupSummary.totalCleanedSsns > 0 || dedupSummary.filledPhones > 0)
         ? { ...sheet, _dedupSummary: dedupSummary }
         : sheet;
     }
@@ -1304,12 +1309,157 @@ function rowHasProcessedHistory(row, { statusCol, payCol, verifiedCol, ficoCol, 
  *  - Fresh eligible-state SSN/person blocks automatically slide up next to unused emails.
  *  - Extra unused emails (when more emails exist than SSNs) stay intact as clean email-only rows.
  */
+const FALLBACK_STATE_PHONE_DONORS = {
+  AL: '2053434821', AK: '9072584912', AZ: '6024825193', AR: '5013726481', CA: '3104827391',
+  CO: '3034826194', CT: '2034827519', DE: '3024826371', FL: '3054829163', GA: '4045827394',
+  HI: '8084826193', ID: '2084827164', IL: '3125846291', IN: '3174826591', IA: '5154827361',
+  KS: '3164826519', KY: '5024827193', LA: '5044826391', ME: '2074826194', MD: '4104827391',
+  MA: '6174826519', MI: '3134827194', MN: '6124826391', MS: '6014827163', MO: '3144826591',
+  MT: '4064827193', NE: '4024826391', NV: '7024827519', NH: '6034826193', NJ: '2014827391',
+  NM: '5054826194', NY: '3476284917', NC: '3364527819', ND: '7014826193', OH: '6145287391',
+  OK: '4054826519', OREGON: '5034827193', OR: '5034827193', PA: '2154836291', RI: '4014826391',
+  SC: '8034827194', SD: '6054826193', TN: '6154827391', TX: '7135846291', UT: '8014826519',
+  VA: '7034827193', WA: '2064826391', WV: '3044827194', WY: '3074826193', DC: '2024827391',
+  DEFAULT: '2145827391',
+};
+
+function normalizeTwoLetterState(rawState) {
+  const s = String(rawState || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\./g, '')
+    .replace(/\s+/g, ' ');
+  if (!s) return '';
+  return US_STATE_NAME_TO_CODE[s] || s.replace(/[^A-Z]/g, '').slice(0, 2);
+}
+
+/** Returns a valid 10-digit US NANP phone number string, or '' if missing/invalid. */
+export function extractValidUsPhone10(raw) {
+  const digits = phoneDigitsForUsForm(raw);
+  if (digits.length !== 10) return '';
+  if (digits[0] < '2' || digits[0] > '9') return '';
+  if (digits[3] < '2' || digits[3] > '9') return '';
+  if (digits.slice(1, 3) === '11' || digits.slice(4, 6) === '11') return '';
+  if (digits.slice(3, 6) === '555') return '';
+  return digits;
+}
+
+function mutatePhoneLast3Or4Digits(donor10, usedPhones) {
+  const base = extractValidUsPhone10(donor10) || FALLBACK_STATE_PHONE_DONORS.DEFAULT;
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const changeCount = crypto.randomInt(2) === 0 ? 3 : 4;
+    const prefix = base.slice(0, 10 - changeCount);
+    let suffix = '';
+    for (let k = 0; k < changeCount; k++) {
+      suffix += String(crypto.randomInt(10));
+    }
+    if (/^0+$/.test(suffix) || /^(\d)\1+$/.test(suffix)) continue;
+    const candidate = prefix + suffix;
+    if (candidate === base || usedPhones.has(candidate)) continue;
+    if (!extractValidUsPhone10(candidate)) continue;
+    return candidate;
+  }
+  const fallbackSuffix = String(crypto.randomInt(1001, 9998));
+  return base.slice(0, 6) + fallbackSuffix;
+}
+
+/**
+ * Fills blank/missing `phone` cells on unsubmitted person/SSN rows by picking an existing
+ * valid 10-digit phone number from the sheet (preferring same-state donors first) and randomizing
+ * its last 3–4 digits without duplicates. Never touches email-only rows or already-processed rows.
+ */
+function fillMissingAccountPhonesInRows(rows, columns, histCols) {
+  const phoneCol = columns.indexOf('phone');
+  if (phoneCol < 0 || !Array.isArray(rows) || !rows.length) return 0;
+
+  const ssnCol = columns.indexOf('ssn');
+  const fnCol = columns.indexOf('firstName');
+  const lnCol = columns.indexOf('lastName');
+  const addrCol = columns.indexOf('addressLine1');
+  const stateCol = columns.indexOf('state');
+
+  const usedPhones = new Set();
+  const allDonors = [];
+  const stateDonors = new Map();
+
+  const registerDonor = (rawPhone, rawState) => {
+    const p10 = extractValidUsPhone10(rawPhone);
+    if (!p10) return;
+    if (!usedPhones.has(p10)) {
+      usedPhones.add(p10);
+      allDonors.push(p10);
+    }
+    const st = normalizeTwoLetterState(rawState);
+    if (st) {
+      if (!stateDonors.has(st)) stateDonors.set(st, []);
+      const bucket = stateDonors.get(st);
+      if (!bucket.includes(p10)) bucket.push(p10);
+    }
+  };
+
+  for (const r of rows) {
+    if (!Array.isArray(r)) continue;
+    registerDonor(r[phoneCol], stateCol >= 0 ? r[stateCol] : '');
+  }
+
+  /* If this sheet has few or no phones yet (e.g. a brand-new sheet), pull additional donor prefixes from Successful accounts / sibling sheets */
+  if (allDonors.length < 5 && fs.existsSync(DIR)) {
+    try {
+      for (const f of fs.readdirSync(DIR)) {
+        if (f.startsWith('.') || !f.endsWith('.json')) continue;
+        const other = readJson(path.join(DIR, f));
+        if (!other || !Array.isArray(other.columns) || !Array.isArray(other.rows)) continue;
+        const oPhoneIdx = other.columns.indexOf('phone');
+        if (oPhoneIdx < 0) continue;
+        const oStateIdx = other.columns.indexOf('state');
+        for (const orow of other.rows) {
+          if (!Array.isArray(orow)) continue;
+          registerDonor(orow[oPhoneIdx], oStateIdx >= 0 ? orow[oStateIdx] : '');
+        }
+      }
+    } catch {
+      /* optional sibling donor scan */
+    }
+  }
+
+  let filledCount = 0;
+  for (const r of rows) {
+    if (!Array.isArray(r)) continue;
+    if (rowHasProcessedHistory(r, histCols)) continue;
+
+    const ssnDigits = ssnCol >= 0 ? normalizeSsnKey(r[ssnCol]) : '';
+    const fn = fnCol >= 0 ? String(r[fnCol] || '').trim() : '';
+    const ln = lnCol >= 0 ? String(r[lnCol] || '').trim() : '';
+    const addr = addrCol >= 0 ? String(r[addrCol] || '').trim() : '';
+    const hasPersonRecord = Boolean(ssnDigits.length >= 8 || (fn && ln) || (addr && (fn || ln || ssnDigits)));
+    if (!hasPersonRecord) continue;
+
+    const curDigits = phoneDigitsForUsForm(r[phoneCol]);
+    if (curDigits.length >= 10) continue;
+
+    const st = stateCol >= 0 ? normalizeTwoLetterState(r[stateCol]) : '';
+    const sameStatePool = st && stateDonors.get(st)?.length ? stateDonors.get(st) : null;
+    const pool = sameStatePool || (allDonors.length ? allDonors : null);
+    const donor = pool
+      ? pool[crypto.randomInt(pool.length)]
+      : FALLBACK_STATE_PHONE_DONORS[st] || FALLBACK_STATE_PHONE_DONORS.DEFAULT;
+
+    const generated = mutatePhoneLast3Or4Digits(donor, usedPhones);
+    usedPhones.add(generated);
+    r[phoneCol] = generated;
+    filledCount += 1;
+  }
+
+  return filledCount;
+}
+
 export function cleanDuplicateSsnRowsInPlace(sheet) {
   const emptySummary = {
     changed: false,
     removedSsnRows: 0,
     removedPoBoxRows: 0,
     totalCleanedSsns: 0,
+    filledPhones: 0,
     unusedEmailsKept: 0,
   };
   if (!sheet || !Array.isArray(sheet.columns) || !Array.isArray(sheet.rows)) return emptySummary;
@@ -1465,8 +1615,9 @@ export function cleanDuplicateSsnRowsInPlace(sheet) {
     }
   }
 
-  /* 4. Drop only completely empty rows (e.g. consumed bottom email-only rows) */
+  /* 4. Drop only completely empty rows (e.g. consumed bottom email-only rows) and auto-fill any missing phone numbers on pasted SSN rows */
   const nextRows = workingRows.filter((r) => r.some((cell) => String(cell || '').trim() !== ''));
+  const filledPhones = fillMissingAccountPhonesInRows(nextRows, sheet.columns, histCols);
   let unusedEmailsCount = 0;
   for (let i = 0; i < nextRows.length; i++) {
     if (!rowHasProcessedHistory(nextRows[i], histCols) && String(nextRows[i][emailCol] || '').trim()) {
@@ -1486,6 +1637,7 @@ export function cleanDuplicateSsnRowsInPlace(sheet) {
     removedSsnRows,
     removedPoBoxRows,
     totalCleanedSsns: removedSsnRows + removedPoBoxRows,
+    filledPhones,
     unusedEmailsKept: unusedEmailsCount,
   };
 }
@@ -1942,6 +2094,7 @@ export function recordCardOutcome(
     replaceLinkedForSameUser = false,
     replaceTopForSameUser = false,
     popTransientLinked = false,
+    skipRunStats = false,
     timestampMs = Date.now(),
   } = {}
 ) {
@@ -2000,6 +2153,17 @@ export function recordCardOutcome(
         lastTriedAt: Number(timestampMs) || Date.now(),
         lastOutcome: cleanStatus.toLowerCase(),
       };
+      if (!skipRunStats && cardOutcomeListener) {
+        try {
+          cardOutcomeListener({
+            cardDigits,
+            status: cleanStatus,
+            isPaid: /^(works?|paid)$/i.test(cleanStatus),
+          });
+        } catch {
+          /* ignore listener error */
+        }
+      }
     }
   }
 
@@ -2178,7 +2342,7 @@ export function markUnsupportedCardRows() {
     if (!cardNumber || !month || !year || !cvv) return;
     const reason = unsupportedDebitCardReason({ cardNumber, month, year, cvv });
     if (!reason || reason === 'incomplete card') return;
-    recordCardOutcome(rowIndex, { status: reason });
+    recordCardOutcome(rowIndex, { status: reason, skipRunStats: true });
     marked.push({ rowIndex, last4: cardNumber.slice(-4), reason });
   });
   return marked;

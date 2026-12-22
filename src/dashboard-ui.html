@@ -2206,8 +2206,8 @@
 
     .autosave-micro-pill {
       position: fixed;
-      right: 20px;
-      bottom: 18px;
+      right: 22px;
+      bottom: 64px;
       z-index: 88;
       display: inline-flex;
       align-items: center;
@@ -2240,6 +2240,7 @@
        LONG BOOK-LEDGER JSPREADSHEET THEME
     ────────────────────────────────────────────────────────── */
     #gridWrap {
+      position: relative;
       overflow: hidden;
       border-radius: 12px;
       background: var(--ledger-odd);
@@ -2247,6 +2248,63 @@
       min-height: 340px;
       border: 1px solid var(--rule-strong);
       box-shadow: 0 2px 8px rgba(45, 34, 18, 0.05) inset;
+    }
+
+    .sheet-jump-top-btn {
+      position: absolute;
+      right: 20px;
+      bottom: 18px;
+      z-index: 42;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 7px 13px 7px 10px;
+      border-radius: 999px;
+      background: rgba(251, 246, 236, 0.96);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      border: 1px solid var(--rule-strong);
+      color: var(--ink-900);
+      font: 600 0.74rem/1 var(--font-ui);
+      letter-spacing: 0.02em;
+      box-shadow: 0 4px 14px rgba(45, 34, 18, 0.14), 0 1px 3px rgba(45, 34, 18, 0.08);
+      cursor: pointer;
+      user-select: none;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(6px);
+      transition:
+        opacity 150ms ease,
+        transform 150ms ease,
+        background-color 140ms ease,
+        border-color 140ms ease,
+        color 140ms ease,
+        box-shadow 140ms ease;
+    }
+    .sheet-jump-top-btn.is-visible {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0);
+    }
+    .sheet-jump-top-btn:hover {
+      background: #FFFDF8;
+      border-color: rgba(29, 91, 67, 0.45);
+      color: var(--forest);
+      transform: translateY(-1.5px);
+      box-shadow: 0 6px 18px rgba(29, 91, 67, 0.16), 0 2px 4px rgba(45, 34, 18, 0.08);
+    }
+    .sheet-jump-top-btn:active {
+      transform: translateY(0);
+    }
+    .sheet-jump-top-btn svg {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      color: var(--forest);
+      transition: transform 140ms ease;
+    }
+    .sheet-jump-top-btn:hover svg {
+      transform: translateY(-1px);
     }
 
     #gridWrap .jexcel_container {
@@ -2854,7 +2912,7 @@
     .ops-stats-grid {
       display: grid;
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-      gap: 10px;
+      gap: 9px;
     }
 
     #page-dashboard .ops-stats-grid {
@@ -2871,7 +2929,7 @@
     .ops-stat-box {
       position: relative;
       min-width: 0;
-      padding: 10px 11px;
+      padding: 9px 11px;
       border-radius: 11px;
       background: rgba(238, 230, 214, 0.52);
       border: 1px solid var(--rule-mid);
@@ -2938,6 +2996,37 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+    }
+
+    .ops-stat-foot.run-cards-foot {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      font-size: 0.69rem;
+      line-height: 1.25;
+      white-space: normal;
+      overflow: visible;
+    }
+
+    .ops-stat-foot .rc-total {
+      color: var(--ink-600);
+      font-weight: 500;
+    }
+
+    .ops-stat-foot .rc-dot {
+      color: var(--rule-strong);
+      font-weight: 600;
+    }
+
+    .ops-stat-foot .rc-paid {
+      color: var(--forest);
+      font-weight: 700;
+    }
+
+    .ops-stat-foot .rc-fail {
+      color: var(--carmine);
+      font-weight: 700;
     }
 
     @media (min-width: 960px) and (max-width: 1140px) {
@@ -4094,6 +4183,34 @@
                 <div class="ops-stat-foot" id="dashFailedTodaySub">Failed today</div>
               </div>
             </div>
+
+            <div class="ops-stat-box">
+              <span class="ops-stat-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                  <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+                </svg>
+              </span>
+              <div class="ops-stat-body">
+                <span class="ops-stat-title">Current Run Paid</span>
+                <div class="ops-stat-num" id="dashCurrentRunPaid">0</div>
+                <div class="ops-stat-foot run-cards-foot" id="dashCurrentRunPaidSub">0 cards used</div>
+              </div>
+            </div>
+
+            <div class="ops-stat-box">
+              <span class="ops-stat-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <polyline points="3 3 3 8 8 8" />
+                  <polyline points="12 7 12 12 15 14" />
+                </svg>
+              </span>
+              <div class="ops-stat-body">
+                <span class="ops-stat-title">Last Run Paid</span>
+                <div class="ops-stat-num" id="dashLastRunPaid">0</div>
+                <div class="ops-stat-foot run-cards-foot" id="dashLastRunPaidSub">0 cards used</div>
+              </div>
+            </div>
           </div>
 
           <div class="ops-pool-strip">
@@ -4218,7 +4335,22 @@
           <span class="grid-hint" id="gridMetaHint">Right-click cells for row/column actions · Ctrl+S to save</span>
         </div>
 
-        <div id="gridWrap"><div id="sheetGrid"></div></div>
+        <div id="gridWrap">
+          <div id="sheetGrid"></div>
+          <button
+            type="button"
+            class="sheet-jump-top-btn"
+            id="btnSheetJumpTop"
+            title="Scroll quickly to top of sheet"
+            aria-label="Scroll to top of sheet"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="17 11 12 6 7 11" />
+              <polyline points="17 18 12 13 7 18" />
+            </svg>
+            <span>Top</span>
+          </button>
+        </div>
       </section>
     </section>
 
@@ -4897,6 +5029,7 @@
     const VALID_PAGES = new Set(['dashboard', 'sheets', 'statistics', 'recorder', 'activity']);
 
     function switchPage(pageId, updateHash = true) {
+      const prevPage = activePage;
       const next = VALID_PAGES.has(pageId) ? pageId : 'dashboard';
       if (activePage === 'sheets' && next !== 'sheets' && typeof flushPendingAutosave === 'function') {
         flushPendingAutosave();
@@ -4925,7 +5058,16 @@
 
       if (next === 'sheets') {
         resizeSheetViewport();
-        requestAnimationFrame(() => resizeSheetViewport());
+        requestAnimationFrame(() => {
+          resizeSheetViewport();
+          if (prevPage !== 'sheets') {
+            scrollSheetToBottom();
+          } else {
+            updateSheetJumpTopBtn();
+          }
+        });
+      } else {
+        updateSheetJumpTopBtn();
       }
       if (next === 'statistics' || next === 'dashboard') {
         refreshAllStatsSheets(false);
@@ -5951,12 +6093,172 @@
     let autosaveQueued = false;
     let autosaveToastTimer = null;
 
+    const UI_STATE_NAME_TO_CODE = {
+      ALABAMA: 'AL', ALASKA: 'AK', ARIZONA: 'AZ', ARKANSAS: 'AR', CALIFORNIA: 'CA', COLORADO: 'CO',
+      CONNECTICUT: 'CT', DELAWARE: 'DE', FLORIDA: 'FL', GEORGIA: 'GA', HAWAII: 'HI', IDAHO: 'ID',
+      ILLINOIS: 'IL', INDIANA: 'IN', IOWA: 'IA', KANSAS: 'KS', KENTUCKY: 'KY', LOUISIANA: 'LA',
+      MAINE: 'ME', MARYLAND: 'MD', MASSACHUSETTS: 'MA', MICHIGAN: 'MI', MINNESOTA: 'MN', MISSISSIPPI: 'MS',
+      MISSOURI: 'MO', MONTANA: 'MT', NEBRASKA: 'NE', NEVADA: 'NV', 'NEW HAMPSHIRE': 'NH', 'NEW JERSEY': 'NJ',
+      'NEW MEXICO': 'NM', 'NEW YORK': 'NY', 'NORTH CAROLINA': 'NC', 'NORTH DAKOTA': 'ND', OHIO: 'OH',
+      OKLAHOMA: 'OK', OREGON: 'OR', PENNSYLVANIA: 'PA', 'RHODE ISLAND': 'RI', 'SOUTH CAROLINA': 'SC',
+      'SOUTH DAKOTA': 'SD', TENNESSEE: 'TN', TEXAS: 'TX', UTAH: 'UT', VERMONT: 'VT', VIRGINIA: 'VA',
+      WASHINGTON: 'WA', 'WEST VIRGINIA': 'WV', WISCONSIN: 'WI', WYOMING: 'WY', 'DISTRICT OF COLUMBIA': 'DC',
+      'WASHINGTON DC': 'DC',
+    };
+    const UI_FALLBACK_STATE_PHONES = {
+      AL: '2053434821', AK: '9072584912', AZ: '6024825193', AR: '5013726481', CA: '3104827391',
+      CO: '3034826194', CT: '2034827519', DE: '3024826371', FL: '3054829163', GA: '4045827394',
+      HI: '8084826193', ID: '2084827164', IL: '3125846291', IN: '3174826591', IA: '5154827361',
+      KS: '3164826519', KY: '5024827193', LA: '5044826391', ME: '2074826194', MD: '4104827391',
+      MA: '6174826519', MI: '3134827194', MN: '6124826391', MS: '6014827163', MO: '3144826591',
+      MT: '4064827193', NE: '4024826391', NV: '7024827519', NH: '6034826193', NJ: '2014827391',
+      NM: '5054826194', NY: '3476284917', NC: '3364527819', ND: '7014826193', OH: '6145287391',
+      OK: '4054826519', OR: '5034827193', PA: '2154836291', RI: '4014826391', SC: '8034827194',
+      SD: '6054826193', TN: '6154827391', TX: '7135846291', UT: '8014826519', VA: '7034827193',
+      WA: '2064826391', WV: '3044827194', WY: '3074826193', DC: '2024827391', DEFAULT: '2145827391',
+    };
+
+    function cleanUsPhone10Ui(raw) {
+      let digits = String(raw == null ? '' : raw).replace(/\D/g, '');
+      if (digits.length === 11 && digits.startsWith('1')) digits = digits.slice(1);
+      else if (digits.length > 11 && digits.startsWith('1')) digits = digits.slice(1, 11);
+      if (digits.length !== 10) return '';
+      if (digits[0] < '2' || digits[0] > '9' || digits[3] < '2' || digits[3] > '9') return '';
+      if (digits.slice(1, 3) === '11' || digits.slice(4, 6) === '11' || digits.slice(3, 6) === '555') return '';
+      return digits;
+    }
+
+    function normStateCodeUi(rawState) {
+      const s = String(rawState || '').trim().toUpperCase().replace(/\./g, '').replace(/\s+/g, ' ');
+      if (!s) return '';
+      return UI_STATE_NAME_TO_CODE[s] || s.replace(/[^A-Z]/g, '').slice(0, 2);
+    }
+
+    function mutateDonorPhoneUi(donor10, usedPhones) {
+      const base = cleanUsPhone10Ui(donor10) || UI_FALLBACK_STATE_PHONES.DEFAULT;
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const changeCount = Math.random() < 0.5 ? 3 : 4;
+        const prefix = base.slice(0, 10 - changeCount);
+        let suffix = '';
+        for (let k = 0; k < changeCount; k++) {
+          suffix += String(Math.floor(Math.random() * 10));
+        }
+        if (/^0+$/.test(suffix) || /^(\d)\1+$/.test(suffix)) continue;
+        const candidate = prefix + suffix;
+        if (candidate === base || usedPhones.has(candidate)) continue;
+        if (!cleanUsPhone10Ui(candidate)) continue;
+        return candidate;
+      }
+      return base.slice(0, 6) + String(1001 + Math.floor(Math.random() * 8997));
+    }
+
+    function fillMissingPhonesInActiveAccountGrid() {
+      if (!grid || !currentSheet || inferSheetCategoryUi(currentSheet) !== 'accounts') return 0;
+      if (typeof grid.getData !== 'function' || typeof grid.setValueFromCoords !== 'function') return 0;
+      const cols = getActiveGridHeaders(grid);
+      const phoneCol = cols.indexOf('phone');
+      if (phoneCol < 0) return 0;
+
+      const ssnCol = cols.indexOf('ssn');
+      const fnCol = cols.indexOf('firstName');
+      const lnCol = cols.indexOf('lastName');
+      const addrCol = cols.indexOf('addressLine1');
+      const stateCol = cols.indexOf('state');
+      const statusCol = cols.indexOf('status');
+      const payCol = cols.indexOf('paymentStatus');
+      const profCol = cols.indexOf('ixProfileId');
+
+      const data = grid.getData(false, true) || [];
+      const usedPhones = new Set();
+      const allDonors = [];
+      const stateDonors = new Map();
+
+      const registerDonor = (rawPhone, rawState) => {
+        const p10 = cleanUsPhone10Ui(rawPhone);
+        if (!p10) return;
+        if (!usedPhones.has(p10)) {
+          usedPhones.add(p10);
+          allDonors.push(p10);
+        }
+        const st = normStateCodeUi(rawState);
+        if (st) {
+          if (!stateDonors.has(st)) stateDonors.set(st, []);
+          const bucket = stateDonors.get(st);
+          if (!bucket.includes(p10)) bucket.push(p10);
+        }
+      };
+
+      data.forEach((row) => {
+        if (!Array.isArray(row)) return;
+        registerDonor(row[phoneCol], stateCol >= 0 ? row[stateCol] : '');
+      });
+
+      if (allDonors.length < 5 && typeof cachedSheetsMap !== 'undefined' && cachedSheetsMap) {
+        cachedSheetsMap.forEach((sh) => {
+          if (!sh || !Array.isArray(sh.columns) || !Array.isArray(sh.rows)) return;
+          const pIdx = sh.columns.indexOf('phone');
+          if (pIdx < 0) return;
+          const stIdx = sh.columns.indexOf('state');
+          sh.rows.forEach((r) => {
+            if (!Array.isArray(r)) return;
+            registerDonor(r[pIdx], stIdx >= 0 ? r[stIdx] : '');
+          });
+        });
+      }
+
+      let filled = 0;
+      suppressAutosaveDepth++;
+      try {
+        for (let y = 0; y < data.length; y++) {
+          const row = data[y];
+          if (!Array.isArray(row)) continue;
+          const rawStatus = statusCol >= 0 ? String(row[statusCol] || '').trim() : '';
+          const hasProcessed =
+            (rawStatus && !/^duplicate\b/i.test(rawStatus)) ||
+            (payCol >= 0 && String(row[payCol] || '').trim()) ||
+            (profCol >= 0 && String(row[profCol] || '').trim());
+          if (hasProcessed) continue;
+
+          const ssnDigits = ssnCol >= 0 ? String(row[ssnCol] || '').replace(/\D/g, '') : '';
+          const fn = fnCol >= 0 ? String(row[fnCol] || '').trim() : '';
+          const ln = lnCol >= 0 ? String(row[lnCol] || '').trim() : '';
+          const addr = addrCol >= 0 ? String(row[addrCol] || '').trim() : '';
+          const hasPerson = Boolean(ssnDigits.length >= 8 || (fn && ln) || (addr && (fn || ln || ssnDigits)));
+          if (!hasPerson) continue;
+
+          let curDigits = String(row[phoneCol] || '').replace(/\D/g, '');
+          if (curDigits.length === 11 && curDigits.startsWith('1')) curDigits = curDigits.slice(1);
+          if (curDigits.length >= 10) continue;
+
+          const st = stateCol >= 0 ? normStateCodeUi(row[stateCol]) : '';
+          const pool = (st && stateDonors.get(st)?.length ? stateDonors.get(st) : null) || (allDonors.length ? allDonors : null);
+          const donor = pool
+            ? pool[Math.floor(Math.random() * pool.length)]
+            : UI_FALLBACK_STATE_PHONES[st] || UI_FALLBACK_STATE_PHONES.DEFAULT;
+          const generated = mutateDonorPhoneUi(donor, usedPhones);
+          usedPhones.add(generated);
+          grid.setValueFromCoords(phoneCol, y, generated, true);
+          filled += 1;
+        }
+      } finally {
+        suppressAutosaveDepth--;
+      }
+      return filled;
+    }
+
     function formatSsnDedupPill(dedup) {
-      if (!dedup || !(dedup.totalCleanedSsns > 0)) return '';
-      const parts = [];
-      if (dedup.removedSsnRows > 0) parts.push(`${dedup.removedSsnRows} dup SSN`);
-      if (dedup.removedPoBoxRows > 0) parts.push(`${dedup.removedPoBoxRows} PO Box`);
-      return `Cleaned ${parts.join(', ')} (emails kept)`;
+      if (!dedup || (!(dedup.totalCleanedSsns > 0) && !(dedup.filledPhones > 0))) return '';
+      const segments = [];
+      if (dedup.totalCleanedSsns > 0) {
+        const parts = [];
+        if (dedup.removedSsnRows > 0) parts.push(`${dedup.removedSsnRows} dup SSN`);
+        if (dedup.removedPoBoxRows > 0) parts.push(`${dedup.removedPoBoxRows} PO Box`);
+        segments.push(`Cleaned ${parts.join(', ')}`);
+      }
+      if (dedup.filledPhones > 0) {
+        segments.push(`Filled ${dedup.filledPhones} phone${dedup.filledPhones === 1 ? '' : 's'}`);
+      }
+      return segments.join(' · ');
     }
 
     function showBriefSavedPill(text = 'Saved', durationMs = 780) {
@@ -6647,8 +6949,102 @@
       decorateSuccessfulAccountsGrid();
     }
 
-    function mountGrid(sheet) {
+    let sheetTopAnimRaf = 0;
+
+    function updateSheetJumpTopBtn() {
+      const btn = $('btnSheetJumpTop');
+      if (!btn) return;
+      const scroller = document.querySelector('#sheetGrid .jexcel_content');
+      const show = Boolean(activePage === 'sheets' && scroller && scroller.scrollTop > 56);
+      btn.classList.toggle('is-visible', show);
+    }
+
+    function scrollSheetToBottom() {
+      if (sheetTopAnimRaf) {
+        cancelAnimationFrame(sheetTopAnimRaf);
+        sheetTopAnimRaf = 0;
+      }
+      const scroller = document.querySelector('#sheetGrid .jexcel_content');
+      if (!scroller) return;
+
+      const rowsSource =
+        grid && grid.options && Array.isArray(grid.options.data)
+          ? grid.options.data
+          : currentSheet && Array.isArray(currentSheet.rows)
+            ? currentSheet.rows
+            : [];
+      let lastFilledIdx = -1;
+      for (let i = rowsSource.length - 1; i >= 0; i--) {
+        const row = rowsSource[i];
+        if (Array.isArray(row) && row.some((cell) => String(cell == null ? '' : cell).trim() !== '')) {
+          lastFilledIdx = i;
+          break;
+        }
+      }
+
+      if (lastFilledIdx < 0) {
+        scroller.scrollTop = 0;
+        updateSheetJumpTopBtn();
+        return;
+      }
+
+      const tbody = scroller.querySelector('.jexcel > tbody');
+      const trs = tbody ? tbody.children : null;
+      if (trs && trs.length > 0 && lastFilledIdx < 14) {
+        const targetIdx = Math.min(trs.length - 1, lastFilledIdx + 8);
+        const targetTr = trs[targetIdx];
+        if (targetTr) {
+          const desiredBottom = targetTr.offsetTop + targetTr.offsetHeight + 12;
+          scroller.scrollTop = Math.max(0, desiredBottom - scroller.clientHeight);
+          updateSheetJumpTopBtn();
+          return;
+        }
+      }
+
+      scroller.scrollTop = scroller.scrollHeight;
+      updateSheetJumpTopBtn();
+    }
+
+    function scrollSheetToTopFast() {
+      if (sheetTopAnimRaf) {
+        cancelAnimationFrame(sheetTopAnimRaf);
+        sheetTopAnimRaf = 0;
+      }
+      if (window.scrollY > 0) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      const scroller = document.querySelector('#sheetGrid .jexcel_content');
+      if (!scroller || scroller.scrollTop <= 0) {
+        updateSheetJumpTopBtn();
+        return;
+      }
+      const startTop = scroller.scrollTop;
+      const durationMs = 180;
+      const t0 = performance.now();
+      const step = (now) => {
+        const p = Math.min(1, (now - t0) / durationMs);
+        const eased = 1 - Math.pow(1 - p, 3);
+        scroller.scrollTop = Math.round(startTop * (1 - eased));
+        if (p < 1 && scroller.scrollTop > 0) {
+          sheetTopAnimRaf = requestAnimationFrame(step);
+        } else {
+          scroller.scrollTop = 0;
+          sheetTopAnimRaf = 0;
+          updateSheetJumpTopBtn();
+        }
+      };
+      sheetTopAnimRaf = requestAnimationFrame(step);
+    }
+
+    $('btnSheetJumpTop').addEventListener('click', scrollSheetToTopFast);
+
+    function mountGrid(sheet, { preserveScroll = false } = {}) {
       closeCardRemarksDropdown();
+      const prevScroller = preserveScroll ? document.querySelector('#sheetGrid .jexcel_content') : null;
+      const prevScrollTop = prevScroller ? prevScroller.scrollTop : 0;
+      const prevScrollLeft = prevScroller ? prevScroller.scrollLeft : 0;
+      const wasNearBottom =
+        !prevScroller || prevScroller.scrollHeight - prevScroller.clientHeight - prevScroller.scrollTop < 48;
       currentSheet = sheet;
       updateGridMeta(sheet);
       const host = $('sheetGrid');
@@ -6705,6 +7101,10 @@
             scheduleSheetAutosave(460);
           },
           onpaste() {
+            const filledPhones = fillMissingPhonesInActiveAccountGrid();
+            if (filledPhones > 0) {
+              showBriefSavedPill(`Filled ${filledPhones} missing phone${filledPhones === 1 ? '' : 's'}`, 1400);
+            }
             requestAnimationFrame(decorateActiveSheetGrid);
             scheduleSheetAutosave(320);
           },
@@ -6866,6 +7266,10 @@
                       const startY = Number(obj.selectedCell[1]) || 0;
                       const clean = transformPaymentCardsPaste(obj, txt, startX);
                       obj.paste(startX, startY, clean);
+                      const filledPhones = fillMissingPhonesInActiveAccountGrid();
+                      if (filledPhones > 0) {
+                        showBriefSavedPill(`Filled ${filledPhones} missing phone${filledPhones === 1 ? '' : 's'}`, 1400);
+                      }
                       scheduleSheetAutosave(320);
                     })
                     .catch(() => {});
@@ -6892,10 +7296,19 @@
       if (scrollerEl) {
         scrollerEl.addEventListener('scroll', () => {
           if (activeCardHistoryRow >= 0) closeCardRemarksDropdown();
+          updateSheetJumpTopBtn();
         }, { passive: true });
       }
       decorateActiveSheetGrid();
       applySheetSearchHighlight($('sheetSearch').value);
+      if (preserveScroll && !wasNearBottom && scrollerEl) {
+        scrollerEl.scrollTop = prevScrollTop;
+        scrollerEl.scrollLeft = prevScrollLeft;
+        updateSheetJumpTopBtn();
+      } else {
+        scrollSheetToBottom();
+        requestAnimationFrame(() => scrollSheetToBottom());
+      }
     }
 
     const USER_OWNED_GRID_COLS = new Set([
@@ -6922,7 +7335,7 @@
       const sameShape = cols.join('\n') === gridCols.join('\n') && sheet.rows.length <= data.length;
       if (!sameShape || typeof grid.setValueFromCoords !== 'function') {
         if (!isLocalGridBusyEditing()) {
-          mountGrid(sheet);
+          mountGrid(sheet, { preserveScroll: true });
           return;
         }
         /* Merge any actively-edited unsaved local user cells into sheet before remounting */
@@ -6942,7 +7355,7 @@
             }
           });
         }
-        mountGrid({ ...sheet, rows: mergedRows });
+        mountGrid({ ...sheet, rows: mergedRows }, { preserveScroll: true });
         return;
       }
       let changed = 0;
@@ -7051,7 +7464,10 @@
 
         btn.append(label, badge);
         btn.onclick = () => {
-          if ($('sheetPick').value === s.id) return;
+          if ($('sheetPick').value === s.id) {
+            scrollSheetToBottom();
+            return;
+          }
           loadSheet(s.id).catch((e) => uiAlert(e.message, 'Could Not Load Sheet'));
         };
         wrap.appendChild(btn);
@@ -7191,7 +7607,123 @@
     let lastRecsSig = '';
     let hydratedTrialControls = false;
 
+    let latestRunPaidStats = null;
+
+    function reconcileRunBucketUi(bucket, winStartIso, winEndIso) {
+      const b = bucket && typeof bucket === 'object' ? bucket : {};
+      const isLegacyV1 = b.paidCards === undefined && b.failedCards === undefined;
+
+      const basePaid = Math.max(0, Number(b.paid) || 0);
+      /* In legacy v1 payloads, `uniqueCards` only counted successful paid cards */
+      const basePaidCards = isLegacyV1
+        ? Math.max(0, Number(b.uniqueCards) || 0)
+        : Math.max(0, Number(b.paidCards) || 0);
+      const baseTotalCards = isLegacyV1
+        ? basePaidCards
+        : Math.max(basePaidCards, Math.max(0, Number(b.uniqueCards) || 0));
+      const baseFailedCards = isLegacyV1
+        ? 0
+        : b.failedCards !== undefined && !Number.isNaN(Number(b.failedCards))
+          ? Math.max(0, Number(b.failedCards))
+          : Math.max(0, baseTotalCards - basePaidCards);
+
+      const startMs = winStartIso ? Date.parse(winStartIso) : NaN;
+      if (!Number.isFinite(startMs) || startMs <= 0 || !cachedSheetsMap || !cachedSheetsMap.size) {
+        return {
+          paid: basePaid,
+          uniqueCards: Math.max(baseTotalCards, basePaidCards + baseFailedCards),
+          paidCards: basePaidCards,
+          failedCards: baseFailedCards,
+        };
+      }
+
+      const parsedEnd = winEndIso ? Date.parse(winEndIso) : NaN;
+      const endMs = Number.isFinite(parsedEnd) && parsedEnd > startMs ? parsedEnd : Infinity;
+
+      const paidCardsSet = new Set();
+      const allCardsSet = new Set();
+      let windowPaidAccounts = 0;
+
+      const sa = cachedSheetsMap.get('successful-accounts');
+      if (sa && Array.isArray(sa.rows)) {
+        sa.rows.forEach((r) => {
+          const o = sheetRowToObj(sa, r);
+          const ms = o.createdAt ? Date.parse(o.createdAt) : NaN;
+          if (!Number.isFinite(ms) || ms < startMs || ms >= endMs) return;
+          if (/\bnot[\s-]+paid\b/i.test(String(o.outcome || ''))) return;
+          windowPaidAccounts += 1;
+          const digits = String(o.cardNumber || '').replace(/\D/g, '');
+          if (digits.length >= 4) {
+            paidCardsSet.add(digits);
+            allCardsSet.add(digits);
+          }
+        });
+      }
+
+      cachedSheetsMap.forEach((sh) => {
+        if (!sh || inferSheetCategoryUi(sh) !== 'cards') return;
+        const timing = sh.cardTiming && typeof sh.cardTiming === 'object' ? sh.cardTiming : null;
+        if (!timing) return;
+        Object.entries(timing).forEach(([rawDigits, info]) => {
+          const triedAt = Number(info && info.lastTriedAt) || 0;
+          if (triedAt < startMs || triedAt >= endMs) return;
+          const digits = String(rawDigits || '').replace(/\D/g, '');
+          if (digits.length < 4) return;
+          allCardsSet.add(digits);
+          if (/^(works?|paid)$/i.test(String((info && info.lastOutcome) || '').trim())) {
+            paidCardsSet.add(digits);
+          }
+        });
+      });
+
+      const failedFromWindow = [...allCardsSet].filter((d) => !paidCardsSet.has(d)).length;
+      const paidCards = Math.max(basePaidCards, paidCardsSet.size);
+      const failedCards = Math.max(baseFailedCards, failedFromWindow);
+      const uniqueCards = Math.max(baseTotalCards, allCardsSet.size, paidCards + failedCards);
+
+      return {
+        paid: Math.max(basePaid, windowPaidAccounts),
+        uniqueCards,
+        paidCards,
+        failedCards,
+      };
+    }
+
+    function buildRunCardsFootHtml(bucket) {
+      const b = bucket && typeof bucket === 'object' ? bucket : {};
+      const total = Math.max(0, Number(b.uniqueCards) || 0);
+      const paidCards = Math.max(0, Number(b.paidCards) || 0);
+      const failedCards =
+        b.failedCards !== undefined && !Number.isNaN(Number(b.failedCards))
+          ? Math.max(0, Number(b.failedCards))
+          : Math.max(0, total - paidCards);
+      const totalWord = total === 1 ? 'card' : 'cards';
+      return (
+        `<span class="rc-total">${total} ${totalWord}</span>` +
+        `<span class="rc-dot">·</span>` +
+        `<span class="rc-paid" title="Unique cards that succeeded">${paidCards} paid</span>` +
+        `<span class="rc-dot">·</span>` +
+        `<span class="rc-fail" title="Unique cards that failed">${failedCards} failed</span>`
+      );
+    }
+
+    function renderRunPaidStatCards(runStats) {
+      const rawCur = runStats && runStats.current ? runStats.current : { paid: 0, uniqueCards: 0, paidCards: 0, failedCards: 0 };
+      const rawLst = runStats && runStats.last ? runStats.last : { paid: 0, uniqueCards: 0, paidCards: 0, failedCards: 0 };
+      const cur = reconcileRunBucketUi(rawCur, rawCur.startedAt || '', '');
+      const lst = reconcileRunBucketUi(rawLst, rawLst.startedAt || '', rawCur.startedAt || '');
+
+      $('dashCurrentRunPaid').textContent = String(cur.paid);
+      $('dashCurrentRunPaidSub').innerHTML = buildRunCardsFootHtml(cur);
+      $('dashLastRunPaid').textContent = String(lst.paid);
+      $('dashLastRunPaidSub').innerHTML = buildRunCardsFootHtml(lst);
+    }
+
     function render(st) {
+      if (st && st.runPaidStats) {
+        latestRunPaidStats = st.runPaidStats;
+        renderRunPaidStatCards(latestRunPaidStats);
+      }
       const busy = !!st.job;
       document.body.classList.toggle('is-busy', busy);
       jobStartedAtIso = busy && st.job.startedAt ? st.job.startedAt : null;
@@ -8045,6 +8577,7 @@
 
       $('dashFailedToday').textContent = String(todayBucket.payFailed);
       $('dashFailedTodaySub').textContent = `${allTimePayFailed} total failed all-time`;
+      renderRunPaidStatCards(latestRunPaidStats);
 
       const readyNowTotal = unusedCards + readyWorkingCards;
       $('dashUsablePool').textContent = coolingWorkingCards

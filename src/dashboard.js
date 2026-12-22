@@ -1,4 +1,5 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -47,6 +48,7 @@ import {
   rememberMailboxCredential,
   resolveCardsSheetId,
   setActiveCardsSheet,
+  setCardOutcomeListener,
   SUCCESS_SHEET_ID,
   CARDS_SHEET_ID,
 } from './sheetstore.js';
@@ -116,6 +118,424 @@ function saveState(st) {
   writeJson(STATE_FILE, st);
 }
 
+function normalizeRunCardFingerprint(rawCard) {
+  const digits = String(rawCard || '').replace(/\D/g, '');
+  if (digits.length < 4) return '';
+  return crypto.createHash('sha256').update(digits).digest('hex').slice(0, 16);
+}
+
+function collectAllCardTimingEntries() {
+  const entries = [];
+  const seenIds = new Set();
+  const candidateIds = [];
+  try {
+    const activeId = resolveCardsSheetId();
+    if (activeId) candidateIds.push(activeId);
+  } catch {
+    /* optional */
+  }
+  try {
+    for (const meta of listSheets()) {
+      if (meta && meta.id && (meta.category === 'cards' || inferSheetCategory(meta, meta.id) === 'cards')) {
+        candidateIds.push(meta.id);
+      }
+    }
+  } catch {
+    /* optional */
+  }
+  for (const id of candidateIds) {
+    if (!id || seenIds.has(id)) continue;
+    seenIds.add(id);
+    try {
+      const sh = getSheet(id);
+      if (sh && sh.cardTiming && typeof sh.cardTiming === 'object') {
+        for (const [digits, info] of Object.entries(sh.cardTiming)) {
+          entries.push([digits, info]);
+        }
+      }
+    } catch {
+      /* ignore unreadable sheet */
+    }
+  }
+  return entries;
+}
+
+function seedRunPaidStatsFromSuccessSheet() {
+  const emptyEntry = () => ({
+    paid: 0,
+    uniqueCards: 0,
+    paidCards: 0,
+    failedCards: 0,
+    allCardHashes: [],
+    paidCardHashes: [],
+    startedAt: '',
+    hasRun: false,
+  });
+  try {
+    const sa = getSheet(SUCCESS_SHEET_ID);
+    const cols = sa.columns || [];
+    const crIdx = cols.indexOf('createdAt');
+    const cardIdx = cols.indexOf('cardNumber');
+    if (crIdx < 0 || !Array.isArray(sa.rows) || !sa.rows.length) {
+      return { schemaVersion: 2, current: emptyEntry(), last: emptyEntry() };
+    }
+
+    const items = [];
+    for (const r of sa.rows) {
+      if (!Array.isArray(r)) continue;
+      const iso = String(r[crIdx] || '').trim();
+      const ms = iso ? new Date(iso).getTime() : NaN;
+      if (Number.isNaN(ms)) continue;
+      const fp = cardIdx >= 0 ? normalizeRunCardFingerprint(r[cardIdx]) : '';
+      items.push({ ms, iso, fp });
+    }
+    if (!items.length) {
+      return { schemaVersion: 2, current: emptyEntry(), last: emptyEntry() };
+    }
+    items.sort((a, b) => a.ms - b.ms);
+
+    /* Group consecutive paid accounts separated by > 75 minutes into distinct historical run sessions */
+    const sessions = [];
+    const SESSION_GAP_MS = 75 * 60 * 1000;
+    for (const item of items) {
+      const prev = sessions[sessions.length - 1];
+      if (!prev || item.ms - prev.lastMs > SESSION_GAP_MS) {
+        const paidSet = new Set(item.fp ? [item.fp] : []);
+        sessions.push({
+          paid: 1,
+          paidSet,
+          allSet: new Set(paidSet),
+          startedAt: item.iso,
+          startMs: item.ms,
+          lastMs: item.ms,
+        });
+      } else {
+        prev.paid += 1;
+        if (item.fp) {
+          prev.paidSet.add(item.fp);
+          prev.allSet.add(item.fp);
+        }
+        prev.lastMs = item.ms;
+      }
+    }
+
+    /* Include failed/tried cards recorded in Payment Cards `cardTiming` during each session window */
+    const timingEntries = collectAllCardTimingEntries();
+    if (timingEntries.length) {
+      for (let idx = 0; idx < sessions.length; idx++) {
+        const sess = sessions[idx];
+        const winStart = sess.startMs - 25 * 60 * 1000;
+        const nextSess = sessions[idx + 1];
+        const winEnd = nextSess ? nextSess.startMs - 5 * 60 * 1000 : sess.lastMs + 6 * 60 * 60 * 1000;
+        for (const [digits, info] of timingEntries) {
+          const triedAt = Number(info?.lastTriedAt) || 0;
+          if (triedAt >= winStart && triedAt <= winEnd) {
+            const fp = normalizeRunCardFingerprint(digits);
+            if (fp) {
+              sess.allSet.add(fp);
+              if (/^(works?|paid)$/i.test(String(info?.lastOutcome || '').trim())) {
+                sess.paidSet.add(fp);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const toStored = (sess) => {
+      if (!sess) return emptyEntry();
+      const paidCardHashes = [...sess.paidSet];
+      const allCardHashes = [...sess.allSet];
+      const paidCards = paidCardHashes.length;
+      const uniqueCards = allCardHashes.length;
+      const failedCards = Math.max(0, uniqueCards - paidCards);
+      return {
+        paid: sess.paid,
+        uniqueCards,
+        paidCards,
+        failedCards,
+        allCardHashes,
+        paidCardHashes,
+        startedAt: sess.startedAt,
+        hasRun: true,
+      };
+    };
+
+    return {
+      schemaVersion: 2,
+      current: toStored(sessions[sessions.length - 1]),
+      last: toStored(sessions.length >= 2 ? sessions[sessions.length - 2] : null),
+    };
+  } catch {
+    return { schemaVersion: 2, current: emptyEntry(), last: emptyEntry() };
+  }
+}
+
+function normalizeStoredRunBucket(raw) {
+  const b = raw && typeof raw === 'object' ? raw : {};
+  const isLegacyV1 =
+    b.paidCards === undefined &&
+    b.failedCards === undefined &&
+    !Array.isArray(b.paidCardHashes) &&
+    !Array.isArray(b.allCardHashes);
+
+  const paidHashes = Array.isArray(b.paidCardHashes)
+    ? [...new Set(b.paidCardHashes.filter(Boolean))]
+    : Array.isArray(b.cardHashes)
+      ? [...new Set(b.cardHashes.filter(Boolean))]
+      : [];
+  const paidSet = new Set(paidHashes);
+  const allSet = new Set([
+    ...(Array.isArray(b.allCardHashes) ? b.allCardHashes.filter(Boolean) : []),
+    ...paidHashes,
+  ]);
+  const allHashes = [...allSet];
+
+  /* In legacy v1, `uniqueCards` only counted successful paid cards (failed cards were not tracked yet) */
+  const paidCards = isLegacyV1
+    ? Math.max(paidHashes.length, Math.max(0, Number(b.uniqueCards) || 0))
+    : Math.max(paidHashes.length, Math.max(0, Number(b.paidCards) || 0));
+
+  const failedFromHashes = allHashes.filter((h) => !paidSet.has(h)).length;
+  const storedFailed =
+    !isLegacyV1 && b.failedCards !== undefined && !Number.isNaN(Number(b.failedCards))
+      ? Math.max(0, Number(b.failedCards))
+      : !isLegacyV1
+        ? Math.max(0, (Number(b.uniqueCards) || 0) - paidCards)
+        : 0;
+  const failedCards = Math.max(failedFromHashes, storedFailed);
+  const uniqueCards = Math.max(allHashes.length, paidCards + failedCards, isLegacyV1 ? paidCards : Math.max(0, Number(b.uniqueCards) || 0));
+
+  return {
+    paid: Math.max(0, Number(b.paid) || 0),
+    uniqueCards,
+    paidCards,
+    failedCards,
+    allCardHashes: allHashes,
+    paidCardHashes: paidHashes,
+    startedAt: String(b.startedAt || ''),
+    hasRun: Boolean(b.hasRun),
+  };
+}
+
+function hydrateRunBucketFromSheetsWindow(rawBucket, winStartMs, winEndMs = Infinity) {
+  const base = normalizeStoredRunBucket(rawBucket);
+  if (!Number.isFinite(winStartMs) || winStartMs <= 0) {
+    return base;
+  }
+  const upperMs = Number.isFinite(winEndMs) && winEndMs > winStartMs ? winEndMs : Infinity;
+  const paidSet = new Set(base.paidCardHashes || []);
+  const allSet = new Set([...(base.allCardHashes || []), ...paidSet]);
+  let windowPaidAccounts = 0;
+
+  try {
+    const sa = getSheet(SUCCESS_SHEET_ID);
+    const cols = sa.columns || [];
+    const crIdx = cols.indexOf('createdAt');
+    const cardIdx = cols.indexOf('cardNumber');
+    const outIdx = cols.indexOf('outcome');
+    if (crIdx >= 0 && Array.isArray(sa.rows)) {
+      for (const r of sa.rows) {
+        if (!Array.isArray(r)) continue;
+        const ms = Date.parse(String(r[crIdx] || '').trim());
+        if (!Number.isFinite(ms) || ms < winStartMs || ms >= upperMs) continue;
+        const outcome = outIdx >= 0 ? String(r[outIdx] || '') : 'paid';
+        if (/\bnot[\s-]+paid\b/i.test(outcome)) continue;
+        windowPaidAccounts += 1;
+        if (cardIdx >= 0) {
+          const fp = normalizeRunCardFingerprint(r[cardIdx]);
+          if (fp) {
+            paidSet.add(fp);
+            allSet.add(fp);
+          }
+        }
+      }
+    }
+  } catch {
+    /* optional successful-accounts */
+  }
+
+  for (const [digits, info] of collectAllCardTimingEntries()) {
+    const triedAt = Number(info?.lastTriedAt) || 0;
+    if (triedAt >= winStartMs && triedAt < upperMs) {
+      const fp = normalizeRunCardFingerprint(digits);
+      if (fp) {
+        allSet.add(fp);
+        if (/^(works?|paid)$/i.test(String(info?.lastOutcome || '').trim())) {
+          paidSet.add(fp);
+        }
+      }
+    }
+  }
+
+  const paidCardHashes = [...paidSet];
+  const allCardHashes = [...allSet];
+  const paidCards = Math.max(base.paidCards, paidCardHashes.length);
+  const failedFromHashes = allCardHashes.filter((h) => !paidSet.has(h)).length;
+  const failedCards = Math.max(base.failedCards, failedFromHashes);
+  const uniqueCards = Math.max(allCardHashes.length, paidCards + failedCards);
+  const paid = Math.max(base.paid, windowPaidAccounts);
+
+  return {
+    paid,
+    uniqueCards,
+    paidCards,
+    failedCards,
+    allCardHashes,
+    paidCardHashes,
+    startedAt: base.startedAt,
+    hasRun: Boolean(base.hasRun || paid > 0 || uniqueCards > 0 || base.startedAt),
+  };
+}
+
+function ensureRunPaidStats() {
+  const st = loadState();
+  if (
+    st.runPaidStats &&
+    typeof st.runPaidStats === 'object' &&
+    (st.runPaidStats.current || st.runPaidStats.last)
+  ) {
+    const rawCur = st.runPaidStats.current || {};
+    const rawLast = st.runPaidStats.last || {};
+    const curStartMs = rawCur.startedAt ? Date.parse(rawCur.startedAt) : NaN;
+    const lastStartMs = rawLast.startedAt ? Date.parse(rawLast.startedAt) : NaN;
+    const lastEndMs = Number.isFinite(curStartMs) && curStartMs > 0 ? curStartMs : Infinity;
+
+    const current = hydrateRunBucketFromSheetsWindow(rawCur, curStartMs, Infinity);
+    const last = hydrateRunBucketFromSheetsWindow(rawLast, lastStartMs, lastEndMs);
+    const hydrated = { schemaVersion: 2, current, last };
+
+    const changed =
+      st.runPaidStats.schemaVersion !== 2 ||
+      (Number(rawCur.uniqueCards) || 0) !== current.uniqueCards ||
+      (Number(rawCur.paidCards) || 0) !== current.paidCards ||
+      (Number(rawCur.failedCards) || 0) !== current.failedCards ||
+      (Number(rawLast.uniqueCards) || 0) !== last.uniqueCards ||
+      (Number(rawLast.paidCards) || 0) !== last.paidCards ||
+      (Number(rawLast.failedCards) || 0) !== last.failedCards;
+
+    if (changed) {
+      saveState({ ...st, runPaidStats: hydrated });
+    }
+    return hydrated;
+  }
+  const seeded = seedRunPaidStatsFromSuccessSheet();
+  saveState({ ...st, runPaidStats: seeded });
+  return seeded;
+}
+
+function rolloverRunPaidStatsOnNewRun(startedAtIso) {
+  const st = loadState();
+  const prev = ensureRunPaidStats();
+  const nextLast = prev.current.hasRun
+    ? {
+        paid: prev.current.paid,
+        uniqueCards: prev.current.uniqueCards,
+        paidCards: prev.current.paidCards,
+        failedCards: prev.current.failedCards,
+        allCardHashes: [...(prev.current.allCardHashes || [])],
+        paidCardHashes: [...(prev.current.paidCardHashes || [])],
+        startedAt: prev.current.startedAt || '',
+        hasRun: true,
+      }
+    : prev.last;
+  const nextCurrent = {
+    paid: 0,
+    uniqueCards: 0,
+    paidCards: 0,
+    failedCards: 0,
+    allCardHashes: [],
+    paidCardHashes: [],
+    startedAt: startedAtIso || new Date().toISOString(),
+    hasRun: true,
+  };
+  const updated = { schemaVersion: 2, current: nextCurrent, last: nextLast };
+  saveState({ ...st, runPaidStats: updated });
+  return updated;
+}
+
+function recordCurrentRunCardAttempt(rawCardNumber, isPaid = false) {
+  const fp = normalizeRunCardFingerprint(rawCardNumber);
+  if (!fp) return;
+  const st = loadState();
+  const stats = ensureRunPaidStats();
+  const allSet = new Set(stats.current.allCardHashes || []);
+  const paidSet = new Set(stats.current.paidCardHashes || []);
+  allSet.add(fp);
+  if (isPaid) paidSet.add(fp);
+
+  const allCardHashes = [...allSet];
+  const paidCardHashes = [...paidSet];
+  const paidCards = paidCardHashes.length;
+  const uniqueCards = allCardHashes.length;
+  const failedCards = allCardHashes.filter((h) => !paidSet.has(h)).length;
+
+  stats.current = {
+    ...stats.current,
+    uniqueCards,
+    paidCards,
+    failedCards,
+    allCardHashes,
+    paidCardHashes,
+    startedAt: stats.current.startedAt || job?.startedAt || new Date().toISOString(),
+    hasRun: true,
+  };
+  saveState({ ...st, runPaidStats: stats });
+}
+
+function recordCurrentRunPaidAccount(rawCardNumber) {
+  const st = loadState();
+  const stats = ensureRunPaidStats();
+  const allSet = new Set(stats.current.allCardHashes || []);
+  const paidSet = new Set(stats.current.paidCardHashes || []);
+  const fp = normalizeRunCardFingerprint(rawCardNumber);
+  if (fp) {
+    allSet.add(fp);
+    paidSet.add(fp);
+  }
+  const allCardHashes = [...allSet];
+  const paidCardHashes = [...paidSet];
+  const paidCards = paidCardHashes.length;
+  const uniqueCards = allCardHashes.length;
+  const failedCards = allCardHashes.filter((h) => !paidSet.has(h)).length;
+
+  stats.current = {
+    paid: (Number(stats.current.paid) || 0) + 1,
+    uniqueCards,
+    paidCards,
+    failedCards,
+    allCardHashes,
+    paidCardHashes,
+    startedAt: stats.current.startedAt || job?.startedAt || new Date().toISOString(),
+    hasRun: true,
+  };
+  saveState({ ...st, runPaidStats: stats });
+  return stats;
+}
+
+function getPublicRunPaidStats() {
+  const stats = ensureRunPaidStats();
+  return {
+    current: {
+      paid: stats.current.paid,
+      uniqueCards: stats.current.uniqueCards,
+      paidCards: stats.current.paidCards,
+      failedCards: stats.current.failedCards,
+      startedAt: stats.current.startedAt,
+      hasRun: stats.current.hasRun,
+      isRunning: Boolean(job && (job.kind === 'run-dry' || job.kind === 'run-submit')),
+    },
+    last: {
+      paid: stats.last.paid,
+      uniqueCards: stats.last.uniqueCards,
+      paidCards: stats.last.paidCards,
+      failedCards: stats.last.failedCards,
+      startedAt: stats.last.startedAt,
+      hasRun: stats.last.hasRun,
+    },
+  };
+}
+
 function listDirs(dir, baseDir = DATA_ROOT) {
   const p = path.join(baseDir, dir);
   if (!fs.existsSync(p)) return [];
@@ -148,6 +568,11 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
   /* Restore active auto-proxy provider (LokiProxy or ProxyShare) */
   const savedProv = normalizeProxyProvider(loadState().proxyProvider || process.env.SFBOT_PROXY_PROVIDER);
   if (savedProv) setProxyProvider(savedProv);
+  /* Track every card used (both working/paid and failed/declined) during an active bot run */
+  setCardOutcomeListener(({ cardDigits, isPaid }) => {
+    if (!job || (job.kind !== 'run-dry' && job.kind !== 'run-submit')) return;
+    recordCurrentRunCardAttempt(cardDigits, Boolean(isPaid));
+  });
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
@@ -196,6 +621,7 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
         apiKeys: getApiKeysMaskedStatus(getMostLoginKeyStatus()),
         release: getInstalledReleaseInfo(),
         updating: isUpdateInFlight(),
+        runPaidStats: getPublicRunPaidStats(),
         log: jobLog.slice(-12000),
         lastReport,
         state: loadState(),
@@ -393,6 +819,7 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
         workerStates: {},
         interrupts: new Map(),
       };
+      rolloverRunPaidStatsOnNewRun(job.startedAt);
       jobLog = '';
       const appendJobLog = (text) => {
         jobLog += text;
@@ -420,6 +847,9 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
           appendJobLog(
             `Cleaned ${parts.join(' and ')} from sheet while keeping all ${dedup.unusedEmailsKept} unused email(s) intact.\n`
           );
+        }
+        if (dedup.filledPhones > 0) {
+          appendJobLog(`Auto-filled ${dedup.filledPhones} missing phone number(s) from sheet phone prefixes.\n`);
         }
         for (const blocked of markIneligibleStateRows(opts.sheetId)) {
           if (blocked.profileId) await deleteAutomationProfile(blocked.profileId, browser);
@@ -779,6 +1209,7 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
                       name: fullPersonName,
                     });
                   const createdAtIso = new Date().toISOString();
+                  recordCurrentRunPaidAccount(savedCardNumber);
                   appendObject(SUCCESS_SHEET_ID, {
                     countdown: formatSuccessCountdownText(createdAtIso),
                     createdAt: createdAtIso,
