@@ -450,6 +450,222 @@
       max-height: calc(100vh - 34px);
       overflow-y: auto;
     }
+    #csInboxModalBackdrop .cs-modal-card {
+      max-width: 720px;
+      max-height: calc(100vh - 34px);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .cs-inbox-toolbar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .cs-inbox-toolbar input {
+      flex: 1;
+      min-width: 0;
+      height: 36px;
+      padding: 0 11px;
+      border-radius: 9px;
+      border: 1px solid var(--rule-mid);
+      background: #FFFDF8;
+      color: var(--ink-900);
+      font: 500 0.81rem/1.2 var(--font-mono);
+    }
+    .cs-inbox-toolbar input:focus {
+      outline: none;
+      border-color: var(--forest);
+      box-shadow: 0 0 0 3px rgba(46, 94, 73, 0.13);
+    }
+    .cs-inbox-paid-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+      max-height: 68px;
+      overflow-y: auto;
+    }
+    .cs-inbox-paid-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--rule-mid);
+      background: rgba(255, 253, 248, 0.85);
+      color: var(--ink-700);
+      font: 500 0.72rem/1.2 var(--font-ui);
+      cursor: pointer;
+      transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
+    }
+    .cs-inbox-paid-chip:hover {
+      border-color: var(--forest);
+      background: #F4F9F5;
+      transform: translateY(-1px);
+    }
+    .cs-inbox-paid-chip .cd-tag {
+      font: 700 0.65rem/1 var(--font-mono);
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(164, 118, 52, 0.14);
+      color: var(--brass);
+    }
+    .cs-inbox-paid-chip .cd-tag.is-ready {
+      background: rgba(45, 106, 79, 0.16);
+      color: var(--forest);
+    }
+    .cs-inbox-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 10px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: rgba(238, 230, 214, 0.5);
+      border: 1px solid var(--rule-soft);
+      font: 600 0.73rem/1.25 var(--font-ui);
+      color: var(--ink-700);
+    }
+    .cs-inbox-list {
+      margin-top: 10px;
+      overflow-y: auto;
+      max-height: min(56vh, 490px);
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      padding-right: 3px;
+    }
+    .cs-inbox-msg {
+      padding: 11px 13px;
+      border-radius: 11px;
+      background: rgba(255, 253, 248, 0.92);
+      border: 1px solid var(--rule-mid);
+      box-shadow: 0 1px 2px rgba(28, 19, 8, 0.04);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .cs-inbox-msg-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .cs-inbox-subj {
+      font: 700 0.84rem/1.3 var(--font-ui);
+      color: var(--ink-900);
+      word-break: break-word;
+    }
+    .cs-inbox-from {
+      font: 400 0.73rem/1.25 var(--font-ui);
+      color: var(--ink-500);
+      margin-top: 2px;
+    }
+    .cs-inbox-badges {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .cs-inbox-folder {
+      font: 700 0.64rem/1 var(--font-mono);
+      text-transform: uppercase;
+      padding: 3px 6px;
+      border-radius: 5px;
+      background: rgba(124, 101, 69, 0.12);
+      color: var(--ink-700);
+    }
+    .cs-inbox-date {
+      font: 500 0.69rem/1 var(--font-mono);
+      color: var(--ink-500);
+    }
+    .cs-inbox-codes, .cs-inbox-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .cs-inbox-code-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 7px;
+      background: rgba(45, 106, 79, 0.12);
+      border: 1px solid rgba(45, 106, 79, 0.34);
+      color: var(--forest);
+      font: 700 0.8rem/1 var(--font-mono);
+      cursor: pointer;
+    }
+    .cs-inbox-code-pill:hover {
+      background: rgba(45, 106, 79, 0.2);
+    }
+    .cs-inbox-link-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      max-width: 100%;
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--rule-mid);
+      background: rgba(238, 230, 214, 0.38);
+      font: 600 0.74rem/1.2 var(--font-ui);
+    }
+    .cs-inbox-link-row.is-primary {
+      background: rgba(45, 106, 79, 0.09);
+      border-color: rgba(45, 106, 79, 0.36);
+    }
+    .cs-inbox-link-lbl {
+      color: var(--ink-900);
+      max-width: 290px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .cs-inbox-mini-act {
+      padding: 2px 7px;
+      border-radius: 5px;
+      border: 1px solid var(--rule-mid);
+      background: #FFFDF8;
+      color: var(--ink-700);
+      font: 600 0.68rem/1.15 var(--font-ui);
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .cs-inbox-mini-act:hover {
+      border-color: var(--forest);
+      color: var(--forest);
+    }
+    .cs-inbox-body-details summary {
+      font: 600 0.73rem/1.2 var(--font-ui);
+      color: var(--brass);
+      cursor: pointer;
+      user-select: none;
+    }
+    .cs-inbox-body-pre {
+      margin: 6px 0 0;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(238, 230, 214, 0.35);
+      border: 1px solid var(--rule-soft);
+      font: 400 0.74rem/1.42 var(--font-ui);
+      color: var(--ink-800);
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 210px;
+      overflow-y: auto;
+    }
+    .cs-inbox-empty {
+      padding: 22px 14px;
+      text-align: center;
+      border-radius: 10px;
+      border: 1px dashed var(--rule-mid);
+      color: var(--ink-500);
+      font: 500 0.8rem/1.4 var(--font-ui);
+      margin-top: 10px;
+    }
     .cs-keys-grid {
       display: flex;
       flex-direction: column;
@@ -3563,6 +3779,14 @@
       </nav>
 
       <div class="header-status">
+        <button type="button" class="hdr-action-btn" id="btnOpenInbox" title="Read AOL, Yahoo, Outlook &amp; GMX emails, links, and codes via IMAP">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="4" width="20" height="16" rx="2.5" />
+            <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+          </svg>
+          <span>Inbox</span>
+        </button>
+
         <button type="button" class="hdr-action-btn" id="btnApiKeys" title="Configure local API keys">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
@@ -3903,7 +4127,7 @@
 
         <div class="format-guide" id="formatGuideBox">
           <span class="guide-lead">Row guide:</span>
-          <span class="guide-chip"><strong>email</strong> <code>user@domain.com:FirstmailPassword</code></span>
+          <span class="guide-chip"><strong>email</strong> <code>user@domain.com:password</code></span>
           <span class="guide-chip"><strong>proxy</strong> (SOCKS5) <code>host:port:username:password</code></span>
           <span class="guide-chip"><strong>state</strong> <code>NY</code> (2-letter)</span>
           <span class="guide-chip"><strong>password</strong> leave blank — auto-generated from name</span>
@@ -4514,6 +4738,61 @@
       <div class="cs-modal-actions">
         <button type="button" class="btn secondary" id="csKeysCancelBtn">Cancel</button>
         <button type="button" class="btn primary" id="csKeysSaveBtn">Save Keys</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- DIRECT IMAP INBOX / LINKS & CODES VIEWER MODAL (AOL, YAHOO, OUTLOOK OAUTH2, GMX, RAMBLER) -->
+  <div class="cs-modal-backdrop" id="csInboxModalBackdrop" role="dialog" aria-modal="true" aria-labelledby="csInboxModalTitle" hidden>
+    <div class="cs-modal-card">
+      <div class="cs-modal-head">
+        <div class="cs-modal-title-wrap">
+          <span class="cs-modal-emblem forest" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="2.5" />
+              <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+            </svg>
+          </span>
+          <div>
+            <h3 class="cs-modal-title" id="csInboxModalTitle">Direct Email Inbox — Links &amp; Codes</h3>
+          </div>
+        </div>
+        <button type="button" class="cs-modal-close" id="csInboxCloseBtn" aria-label="Close inbox viewer">✕</button>
+      </div>
+
+      <div class="cs-keys-section" style="margin-bottom:2px">
+        <div class="cs-keys-sec-head">
+          <span class="cs-keys-sec-kicker">AOL · Yahoo · Outlook OAuth2 · GMX</span>
+          <span class="cs-keys-sec-note">Reads Inbox &amp; Bulk/Spam directly via IMAP (no web login)</span>
+        </div>
+        <div class="cs-inbox-toolbar">
+          <input
+            type="text"
+            id="inpInboxEmail"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Paste email (if in sheet) or login:password:IMAP_password…"
+          />
+          <button type="button" class="btn primary" id="btnFetchInbox" style="height:36px;padding:0 15px;flex-shrink:0">
+            Check Inbox
+          </button>
+        </div>
+        <div class="cs-inbox-paid-strip" id="inboxPaidStrip" hidden></div>
+      </div>
+
+      <div class="cs-inbox-meta-bar" id="inboxMetaBar" hidden>
+        <span id="inboxMetaLeft">Ready</span>
+        <button type="button" class="cs-inbox-mini-act" id="btnRefreshInbox">↻ Refresh</button>
+      </div>
+
+      <div id="inboxResultsContainer">
+        <div class="cs-inbox-empty" id="inboxEmptyState">
+          Select a paid account above, right-click any account row in <strong>Sheets</strong>, or paste <code>login:password:IMAP_password</code> to pull gift links &amp; verification codes directly.
+        </div>
+      </div>
+
+      <div class="cs-modal-actions" style="margin-top:12px">
+        <button type="button" class="btn secondary" id="csInboxDoneBtn">Close</button>
       </div>
     </div>
   </div>
@@ -5363,7 +5642,7 @@
       } else {
         box.innerHTML = `
           <span class="guide-lead">Row guide:</span>
-          <span class="guide-chip"><strong>email</strong> <code>user@domain.com:FirstmailPassword</code></span>
+          <span class="guide-chip"><strong>email</strong> <code>user@domain.com:password</code></span>
           <span class="guide-chip"><strong>ficoScore</strong> auto-saved for every approved account (paid or unpaid)</span>
           <span class="guide-chip"><strong>state</strong> <code>MD</code> (2-letter; WI &amp; VT ineligible)</span>
           <span class="guide-chip"><strong>password</strong> leave blank — auto-generated from name</span>
@@ -6506,6 +6785,21 @@
               }
             } else {
               /* Cell / row context menu */
+              const activeHeaders = (gridColumns || []).map((h) => String(h || '').trim());
+              const emailColIdx = activeHeaders.indexOf('email');
+              if (emailColIdx >= 0 && obj.getValueFromCoords) {
+                const rowEmailCell = String(obj.getValueFromCoords(emailColIdx, rowIdx) || '').trim();
+                if (rowEmailCell && rowEmailCell.includes('@')) {
+                  const cleanDisp = rowEmailCell.split(':')[0].split('|')[0].trim();
+                  items.push({
+                    title: `Check Email Inbox (${cleanDisp})…`,
+                    onclick: () => {
+                      openInboxModal(rowEmailCell);
+                    },
+                  });
+                  items.push({ type: 'line' });
+                }
+              }
               items.push({
                 title: 'Insert row above',
                 onclick: () => {
@@ -6627,7 +6921,11 @@
       const data = typeof grid.getData === 'function' ? grid.getData(false, true) || [] : [];
       const sameShape = cols.join('\n') === gridCols.join('\n') && sheet.rows.length <= data.length;
       if (!sameShape || typeof grid.setValueFromCoords !== 'function') {
-        /* Merge any unsaved local user cells into sheet before remounting when columns/rows expanded */
+        if (!isLocalGridBusyEditing()) {
+          mountGrid(sheet);
+          return;
+        }
+        /* Merge any actively-edited unsaved local user cells into sheet before remounting */
         const mergedRows = (sheet.rows || []).map((r) => [...r]);
         const maxRows = Math.max(mergedRows.length, data.length);
         for (let y = 0; y < maxRows; y++) {
@@ -6635,7 +6933,7 @@
           if (!Array.isArray(localRow) || !localRow.some((v) => String(v || '').trim())) continue;
           if (!mergedRows[y]) mergedRows[y] = cols.map(() => '');
           gridCols.forEach((colName, gx) => {
-            if (!USER_OWNED_GRID_COLS.has(colName)) return;
+            if (!USER_OWNED_GRID_COLS.has(colName) || colName === 'email') return;
             const sx = cols.indexOf(colName);
             if (sx < 0) return;
             const localVal = localRow[gx] == null ? '' : String(localRow[gx]);
@@ -6650,9 +6948,10 @@
       let changed = 0;
       const nonEmptyLocalCount = data.filter((r) => Array.isArray(r) && r.some((v) => String(v || '').trim())).length;
       const rowsShrankOnServer = (sheet.rows || []).length < nonEmptyLocalCount;
+      const localBusy = isLocalGridBusyEditing();
       suppressAutosaveDepth++;
       try {
-        const totalRows = rowsShrankOnServer ? Math.max((sheet.rows || []).length, data.length) : (sheet.rows || []).length;
+        const totalRows = Math.max((sheet.rows || []).length, data.length);
         for (let y = 0; y < totalRows; y++) {
           const row = sheet.rows[y];
           const localRow = data[y];
@@ -6660,8 +6959,10 @@
           cols.forEach((colName, x) => {
             const next = row && row[x] != null ? String(row[x]) : '';
             const cur = localRow && localRow[x] != null ? String(localRow[x]) : '';
-            /* Never wipe a non-empty local user cell with an empty server snapshot during live bot polling unless server cleaned rows */
-            if (!rowsShrankOnServer && !next && cur.trim() && USER_OWNED_GRID_COLS.has(colName)) return;
+            /* Only guard non-email local cells while user is actively editing; bot-managed `email` swaps/clears must always sync */
+            if (localBusy && !rowsShrankOnServer && !next && cur.trim() && USER_OWNED_GRID_COLS.has(colName) && colName !== 'email') {
+              return;
+            }
             if (next !== cur) {
               grid.setValueFromCoords(x, y, next, true);
               if (colName !== 'countdown') changed++;
@@ -8857,7 +9158,199 @@
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !$('csKeysModalBackdrop').hidden) {
         closeKeysModal();
+      } else if (e.key === 'Escape' && !$('csInboxModalBackdrop').hidden) {
+        closeInboxModal();
       }
+    });
+
+    /* --- Direct IMAP Inbox / Links & Codes Viewer --- */
+    function escapeInboxHtml(s) {
+      return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    async function copyInboxText(text, label = 'Copied') {
+      try {
+        await navigator.clipboard.writeText(String(text || ''));
+        showBriefSavedPill(label, 1300);
+      } catch {
+        showBriefSavedPill('Copy unavailable', 1300);
+      }
+    }
+
+    function closeInboxModal() {
+      const bd = $('csInboxModalBackdrop');
+      bd.classList.remove('is-open');
+      setTimeout(() => {
+        if (!bd.classList.contains('is-open')) bd.hidden = true;
+      }, 190);
+    }
+
+    async function loadInboxPaidAccountsStrip() {
+      const strip = $('inboxPaidStrip');
+      try {
+        const res = await api('/api/inbox/accounts');
+        const list = Array.isArray(res?.accounts) ? res.accounts : [];
+        if (!list.length) {
+          strip.hidden = true;
+          strip.innerHTML = '';
+          return;
+        }
+        strip.innerHTML = list
+          .slice(0, 18)
+          .map((acc) => {
+            const isReady = /^ready$/i.test(String(acc.countdown || '').trim());
+            const cdHtml = acc.countdown
+              ? `<span class="cd-tag ${isReady ? 'is-ready' : ''}">${escapeInboxHtml(acc.countdown)}</span>`
+              : '';
+            const label = acc.name ? `${acc.name} · ${acc.email}` : acc.email;
+            return `<button type="button" class="cs-inbox-paid-chip" data-inbox-email="${escapeInboxHtml(acc.email)}" title="Click to read ${escapeInboxHtml(acc.email)} via IMAP">${cdHtml}<span>${escapeInboxHtml(label)}</span></button>`;
+          })
+          .join('');
+        strip.hidden = false;
+        strip.querySelectorAll('[data-inbox-email]').forEach((btn) => {
+          btn.onclick = () => {
+            const em = btn.getAttribute('data-inbox-email') || '';
+            $('inpInboxEmail').value = em;
+            fetchInboxMessages(em);
+          };
+        });
+      } catch {
+        strip.hidden = true;
+      }
+    }
+
+    async function fetchInboxMessages(overrideRaw = '') {
+      const raw = String(overrideRaw || $('inpInboxEmail').value || '').trim();
+      const container = $('inboxResultsContainer');
+      const metaBar = $('inboxMetaBar');
+      const metaLeft = $('inboxMetaLeft');
+      const fetchBtn = $('btnFetchInbox');
+
+      if (!raw) {
+        container.innerHTML = `<div class="cs-inbox-empty">Enter an email address or <code>login:password:IMAP_password</code> above.</div>`;
+        metaBar.hidden = true;
+        return;
+      }
+
+      fetchBtn.disabled = true;
+      const origLabel = fetchBtn.textContent;
+      fetchBtn.textContent = 'Checking…';
+      container.innerHTML = `<div class="cs-inbox-empty">Connecting to IMAP mailbox and reading <strong>Inbox</strong> + <strong>Bulk/Spam</strong>…</div>`;
+
+      try {
+        const res = await api('/api/inbox/messages', {
+          method: 'POST',
+          body: JSON.stringify({ email: raw, limit: 15 }),
+        });
+        const msgs = Array.isArray(res?.messages) ? res.messages : [];
+        metaLeft.textContent = `${res.providerLabel || 'IMAP'} · ${res.email} · ${msgs.length} recent message${msgs.length === 1 ? '' : 's'}`;
+        metaBar.hidden = false;
+
+        if (!msgs.length) {
+          container.innerHTML = `<div class="cs-inbox-empty">Connected cleanly to <strong>${escapeInboxHtml(res.email)}</strong> (${escapeInboxHtml(res.providerLabel || 'IMAP')}), but Inbox and Bulk/Spam have no messages yet.</div>`;
+          return;
+        }
+
+        const listHtml = msgs
+          .map((m) => {
+            const dt = m.dateIso ? new Date(m.dateIso).toLocaleString() : '';
+            const codesHtml =
+              Array.isArray(m.codes) && m.codes.length
+                ? `<div class="cs-inbox-codes">${m.codes
+                    .map(
+                      (c) =>
+                        `<button type="button" class="cs-inbox-code-pill" data-copy-code="${escapeInboxHtml(c)}" title="Click to copy code">Code: ${escapeInboxHtml(c)} ⧉</button>`
+                    )
+                    .join('')}</div>`
+                : '';
+
+            const linksHtml =
+              Array.isArray(m.links) && m.links.length
+                ? `<div class="cs-inbox-links">${m.links
+                    .slice(0, 6)
+                    .map(
+                      (lnk) =>
+                        `<span class="cs-inbox-link-row ${lnk.isPrimary ? 'is-primary' : ''}">
+                          <span class="cs-inbox-link-lbl" title="${escapeInboxHtml(lnk.url)}">${escapeInboxHtml(lnk.label)}</span>
+                          <a class="cs-inbox-mini-act" href="${escapeInboxHtml(lnk.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>
+                          <button type="button" class="cs-inbox-mini-act" data-copy-link="${escapeInboxHtml(lnk.url)}">Copy</button>
+                        </span>`
+                    )
+                    .join('')}</div>`
+                : '';
+
+            const bodyHtml = m.bodyText
+              ? `<details class="cs-inbox-body-details">
+                  <summary>View message text</summary>
+                  <pre class="cs-inbox-body-pre">${escapeInboxHtml(m.bodyText)}</pre>
+                </details>`
+              : '';
+
+            return `<article class="cs-inbox-msg">
+              <div class="cs-inbox-msg-top">
+                <div>
+                  <div class="cs-inbox-subj">${escapeInboxHtml(m.subject)}</div>
+                  <div class="cs-inbox-from">${escapeInboxHtml(m.from)}</div>
+                </div>
+                <div class="cs-inbox-badges">
+                  <span class="cs-inbox-folder">${escapeInboxHtml(m.folder)}</span>
+                  ${dt ? `<span class="cs-inbox-date">${escapeInboxHtml(dt)}</span>` : ''}
+                </div>
+              </div>
+              ${codesHtml}
+              ${linksHtml}
+              ${bodyHtml}
+            </article>`;
+          })
+          .join('');
+
+        container.innerHTML = `<div class="cs-inbox-list">${listHtml}</div>`;
+        container.querySelectorAll('[data-copy-code]').forEach((el) => {
+          el.onclick = () => copyInboxText(el.getAttribute('data-copy-code'), 'Code copied');
+        });
+        container.querySelectorAll('[data-copy-link]').forEach((el) => {
+          el.onclick = () => copyInboxText(el.getAttribute('data-copy-link'), 'Link copied');
+        });
+      } catch (err) {
+        metaBar.hidden = true;
+        container.innerHTML = `<div class="cs-inbox-empty" style="color:var(--carmine);border-color:rgba(168,50,50,0.35)">${escapeInboxHtml(err.message || 'Could not read IMAP inbox.')}</div>`;
+      } finally {
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = origLabel;
+      }
+    }
+
+    function openInboxModal(prefillEmail = '') {
+      const bd = $('csInboxModalBackdrop');
+      bd.hidden = false;
+      void bd.offsetWidth;
+      bd.classList.add('is-open');
+      loadInboxPaidAccountsStrip();
+      if (prefillEmail) {
+        $('inpInboxEmail').value = prefillEmail;
+        fetchInboxMessages(prefillEmail);
+      } else {
+        setTimeout(() => $('inpInboxEmail').focus(), 40);
+      }
+    }
+
+    $('btnOpenInbox').onclick = () => openInboxModal();
+    $('csInboxCloseBtn').onclick = closeInboxModal;
+    $('csInboxDoneBtn').onclick = closeInboxModal;
+    $('btnFetchInbox').onclick = () => fetchInboxMessages();
+    $('btnRefreshInbox').onclick = () => fetchInboxMessages();
+    $('inpInboxEmail').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        fetchInboxMessages();
+      }
+    });
+    $('csInboxModalBackdrop').addEventListener('click', (e) => {
+      if (e.target === $('csInboxModalBackdrop')) closeInboxModal();
     });
 
     $('btnClearClaudeKey').onclick = () => {

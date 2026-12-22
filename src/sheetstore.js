@@ -590,11 +590,11 @@ export function validateSignupRow(data) {
     issues.push('PO Box address is not accepted');
   }
   const { email: mail, password: mailPw } = parseEmailWithPassword(data.email);
-  if (!mail.includes('@')) issues.push('Invalid email (use user@domain.com:FirstmailPassword)');
+  if (!mail.includes('@')) issues.push('Invalid email (use user@domain.com:mailboxPassword)');
   const mailboxPw =
     mailPw || String(data._mailboxPassword || data.emailPassword || data.mailPassword || '').trim();
   if (!mailboxPw) {
-    issues.push('Email cell must include Firstmail password: user@domain.com:password');
+    issues.push('Email cell must include mailbox password: user@domain.com:password');
   }
   if (!String(data.proxy || '').trim()) {
     loadDotEnv();
@@ -613,7 +613,7 @@ export function listSheets() {
   const activeCardsId = resolveCardsSheetId();
   return fs
     .readdirSync(DIR)
-    .filter((f) => f.endsWith('.json'))
+    .filter((f) => !f.startsWith('.') && f.endsWith('.json'))
     .map((f) => {
       try {
         const s = readJson(path.join(DIR, f));
@@ -916,45 +916,71 @@ export function saveSheet(id, { name, columns, rows } = {}) {
         }
       }
     } else {
-      if (hasActiveBookings()) {
-        /* Preserve worker-managed runtime fields on any currently booked or recently completed account row */
-        const protectedFields = [
-          'ixProfileId',
-          'proxy',
-          'password',
-          'status',
-          'paymentStatus',
-          'emailVerified',
-          'ficoScore',
-          'referredBy',
-        ];
-        const oldCols = sheet.columns;
-        const newCols = cols;
-        const oldEmailIdx = oldCols.indexOf('email');
-        const newEmailIdx = newCols.indexOf('email');
-        if (oldEmailIdx >= 0 && newEmailIdx >= 0) {
-          const oldByEmail = new Map();
-          (sheet.rows || []).forEach((oldRow, rIdx) => {
+      /* Preserve worker-managed runtime fields matched by 9-digit SSN first (then email) so a stale open Sheets tab never wipes finished statuses */
+      const protectedFields = [
+        'ixProfileId',
+        'proxy',
+        'password',
+        'status',
+        'paymentStatus',
+        'emailVerified',
+        'ficoScore',
+        'referredBy',
+      ];
+      const oldCols = sheet.columns;
+      const newCols = cols;
+      const oldEmailIdx = oldCols.indexOf('email');
+      const newEmailIdx = newCols.indexOf('email');
+      const oldSsnIdx = oldCols.indexOf('ssn');
+      const newSsnIdx = newCols.indexOf('ssn');
+      const oldStatusIdx = oldCols.indexOf('status');
+      const oldPayIdx = oldCols.indexOf('paymentStatus');
+
+      if ((oldSsnIdx >= 0 && newSsnIdx >= 0) || (oldEmailIdx >= 0 && newEmailIdx >= 0)) {
+        const oldBySsn = new Map();
+        const oldByEmail = new Map();
+        (sheet.rows || []).forEach((oldRow, rIdx) => {
+          if (oldSsnIdx >= 0) {
+            const sk = normalizeSsnKey(oldRow[oldSsnIdx]);
+            if (sk.length >= 9 && !oldBySsn.has(sk)) oldBySsn.set(sk, { oldRow, rIdx });
+          }
+          if (oldEmailIdx >= 0) {
             const em = parseEmailWithPassword(String(oldRow[oldEmailIdx] || '')).email.toLowerCase();
-            if (em) oldByEmail.set(em, { oldRow, rIdx });
-          });
-          nonEmpty.forEach((newRow, rIdx) => {
-            const em = parseEmailWithPassword(String(newRow[newEmailIdx] || '')).email.toLowerCase();
-            const match = (em && oldByEmail.get(em)) || (bookedAccountRows.has(`${id}:${rIdx}`) && sheet.rows[rIdx] ? { oldRow: sheet.rows[rIdx], rIdx } : null);
-            if (!match) return;
-            const isBooked = bookedAccountRows.has(`${id}:${match.rIdx}`) || bookedAccountRows.has(`${id}:${rIdx}`);
-            for (const field of protectedFields) {
-              const oi = oldCols.indexOf(field);
-              const ni = newCols.indexOf(field);
-              if (oi < 0 || ni < 0) continue;
-              const diskVal = String(match.oldRow[oi] || '').trim();
-              const incomingVal = String(newRow[ni] || '').trim();
-              if (diskVal && (!incomingVal || isBooked)) {
-                newRow[ni] = match.oldRow[oi];
-              }
+            if (em && !oldByEmail.has(em)) oldByEmail.set(em, { oldRow, rIdx });
+          }
+        });
+
+        const liveBookings = hasActiveBookings();
+        nonEmpty.forEach((newRow, rIdx) => {
+          const sk = newSsnIdx >= 0 ? normalizeSsnKey(newRow[newSsnIdx]) : '';
+          const em = newEmailIdx >= 0 ? parseEmailWithPassword(String(newRow[newEmailIdx] || '')).email.toLowerCase() : '';
+          const match =
+            (sk.length >= 9 && oldBySsn.get(sk)) ||
+            (em && oldByEmail.get(em)) ||
+            (liveBookings && bookedAccountRows.has(`${id}:${rIdx}`) && sheet.rows[rIdx]
+              ? { oldRow: sheet.rows[rIdx], rIdx }
+              : null);
+          if (!match) return;
+
+          const isBooked =
+            liveBookings && (bookedAccountRows.has(`${id}:${match.rIdx}`) || bookedAccountRows.has(`${id}:${rIdx}`));
+          const diskHasHistory = Boolean(
+            (oldStatusIdx >= 0 && String(match.oldRow[oldStatusIdx] || '').trim()) ||
+              (oldPayIdx >= 0 && String(match.oldRow[oldPayIdx] || '').trim())
+          );
+          if (!liveBookings && !diskHasHistory) return;
+
+          for (const field of protectedFields) {
+            const oi = oldCols.indexOf(field);
+            const ni = newCols.indexOf(field);
+            if (oi < 0 || ni < 0) continue;
+            const diskVal = String(match.oldRow[oi] || '').trim();
+            const incomingVal = String(newRow[ni] || '').trim();
+            if (diskVal && (!incomingVal || isBooked)) {
+              newRow[ni] = match.oldRow[oi];
             }
-          });
-        }
+          }
+        });
       }
       sheet.rows = nonEmpty;
       if (sheetCategory === 'successful') {
@@ -963,6 +989,9 @@ export function saveSheet(id, { name, columns, rows } = {}) {
       let dedupSummary = null;
       if (sheetCategory === 'accounts' && !hasActiveBookings()) {
         dedupSummary = cleanDuplicateSsnRowsInPlace(sheet);
+      }
+      if (sheetCategory === 'accounts') {
+        rememberMailboxCredentialsFromSheet(sheet);
       }
       writeJson(sheetPath, sheet);
       return dedupSummary && dedupSummary.totalCleanedSsns > 0
@@ -992,11 +1021,32 @@ export function deleteSheet(id) {
   return { ok: true, activeCardsSheetId: resolveCardsSheetId() };
 }
 
-/** Write selected columns on one existing row. Adds a column if it is not on the sheet yet. */
+/**
+ * Write selected columns on one existing row. Adds a column if it is not on the sheet yet.
+ * If the row belongs to an active worker booking with an SSN key and rows shifted on disk,
+ * automatically resolves the exact row matching that 9-digit SSN so another person's row is never overwritten.
+ */
 export function setRow(id, rowIndex, updates) {
   const sheet = getSheet(id);
-  const row = sheet.rows[rowIndex];
-  if (!row) throw new Error(`Sheet "${id}" has no row ${rowIndex}`);
+  let targetIdx = rowIndex;
+  const booking = bookedAccountRows.get(`${id}:${rowIndex}`);
+  const ssnCol = sheet.columns.indexOf('ssn');
+  if (booking?.ssnKey && ssnCol >= 0) {
+    const curRow = sheet.rows[targetIdx];
+    const curSsn = curRow ? normalizeSsnKey(curRow[ssnCol]) : '';
+    if (curSsn !== booking.ssnKey) {
+      const foundIdx = sheet.rows.findIndex((r) => Array.isArray(r) && normalizeSsnKey(r[ssnCol]) === booking.ssnKey);
+      if (foundIdx >= 0) {
+        targetIdx = foundIdx;
+      } else {
+        /* Target SSN row was removed from the sheet; refuse to overwrite a different person's row */
+        return sheet;
+      }
+    }
+  }
+
+  const row = sheet.rows[targetIdx];
+  if (!row) throw new Error(`Sheet "${id}" has no row ${targetIdx}`);
   for (const [key, value] of Object.entries(updates)) {
     let i = sheet.columns.indexOf(key);
     if (i < 0) {
@@ -1283,95 +1333,129 @@ export function cleanDuplicateSsnRowsInPlace(sheet) {
     /* optional successful-accounts sheet */
   }
 
-  /* 2. Split already-submitted rows (frozen in place) from unsubmitted rows */
-  const processedRows = [];
-  const unsubmittedRows = [];
+  /* 2. Walk rows IN PLACE so existing `(email + valid SSN)` pairs NEVER shift or mismatch across rows! */
+  const seenEmailKeys = new Set();
+
+  /* First pre-seed seenSsns & seenEmailKeys from all already-processed rows in this sheet */
+  for (const row of sheet.rows) {
+    const normRow = sheet.columns.map((_, i) => (row && row[i] != null ? String(row[i]) : ''));
+    if (!normRow.some((cell) => String(cell || '').trim() !== '')) continue;
+    if (rowHasProcessedHistory(normRow, histCols)) {
+      const ssn = normalizeSsnKey(normRow[ssnCol]);
+      if (ssn.length >= 9) seenSsns.add(ssn);
+      const mail = String(parseEmailWithPassword(normRow[emailCol]).email || '').trim().toLowerCase();
+      if (mail) {
+        usedProcessedEmails.add(mail);
+        seenEmailKeys.add(mail);
+      }
+    }
+  }
+  for (const m of usedProcessedEmails) seenEmailKeys.add(m);
+
+  let removedSsnRows = 0;
+  let removedPoBoxRows = 0;
+  const workingRows = [];
+  const rowMeta = [];
 
   for (const row of sheet.rows) {
     const normRow = sheet.columns.map((_, i) => (row && row[i] != null ? String(row[i]) : ''));
     if (!normRow.some((cell) => String(cell || '').trim() !== '')) continue;
-    const isProcessed = Boolean(rowHasProcessedHistory(normRow, histCols));
-    if (isProcessed) {
-      const ssn = normalizeSsnKey(normRow[ssnCol]);
-      if (ssn.length >= 9) seenSsns.add(ssn);
-      const mail = String(parseEmailWithPassword(normRow[emailCol]).email || '').trim().toLowerCase();
-      if (mail) usedProcessedEmails.add(mail);
-      processedRows.push(normRow);
-    } else {
-      unsubmittedRows.push(normRow);
+
+    if (rowHasProcessedHistory(normRow, histCols)) {
+      workingRows.push(normRow);
+      rowMeta.push({ isProcessed: true, hasPerson: true });
+      continue;
     }
-  }
 
-  /* 3. Keep EVERY non-duplicate unused email cell from unsubmitted rows in contiguous top-to-bottom order */
-  const unusedEmails = [];
-  const seenEmailKeys = new Set(usedProcessedEmails);
-  for (const uRow of unsubmittedRows) {
-    const rawEmail = String(uRow[emailCol] || '').trim();
-    if (!rawEmail) continue;
-    const parsedMail = String(parseEmailWithPassword(rawEmail).email || '').trim().toLowerCase();
-    const dedupKey = parsedMail || rawEmail.toLowerCase();
-    if (seenEmailKeys.has(dedupKey)) continue;
-    seenEmailKeys.add(dedupKey);
-    unusedEmails.push(rawEmail);
-  }
+    /* Deduplicate email in place */
+    const rawEmail = String(normRow[emailCol] || '').trim();
+    if (rawEmail) {
+      const parsedMail = String(parseEmailWithPassword(rawEmail).email || '').trim().toLowerCase();
+      const dedupKey = parsedMail || rawEmail.toLowerCase();
+      if (seenEmailKeys.has(dedupKey)) {
+        normRow[emailCol] = '';
+      } else {
+        seenEmailKeys.add(dedupKey);
+      }
+    }
 
-  /* 4. Filter ONLY the SSN/person info stream: strip duplicate SSNs and PO Box addresses */
-  let removedSsnRows = 0;
-  let removedPoBoxRows = 0;
-  const eligiblePersons = [];
-  const trailingIneligibleStatePersons = [];
-
-  for (const uRow of unsubmittedRows) {
-    const hasPersonFields = uRow.some((val, idx) => {
+    /* Check person/SSN fields in place — strip ONLY duplicate SSN or PO Box person columns without sliding other rows' SSNs! */
+    const hasPersonFields = normRow.some((val, idx) => {
       if (idx === emailCol) return false;
       if (idx === statusCol && /^duplicate\b/i.test(String(val || '').trim())) return false;
       return String(val || '').trim() !== '';
     });
-    if (!hasPersonFields) continue;
 
-    const ssn = normalizeSsnKey(uRow[ssnCol]);
-    if (ssn.length >= 9 && seenSsns.has(ssn)) {
-      removedSsnRows++;
+    if (!hasPersonFields) {
+      if (statusCol >= 0) normRow[statusCol] = '';
+      if (String(normRow[emailCol] || '').trim()) {
+        workingRows.push(normRow);
+        rowMeta.push({ isProcessed: false, hasPerson: false });
+      }
       continue;
     }
 
-    const addr1 = addrCol >= 0 ? uRow[addrCol] : '';
-    const addr2 = addr2Col >= 0 ? uRow[addr2Col] : '';
-    if (isPoBoxAddress(addr1, addr2)) {
-      removedPoBoxRows++;
+    const ssn = normalizeSsnKey(normRow[ssnCol]);
+    const addr1 = addrCol >= 0 ? normRow[addrCol] : '';
+    const addr2 = addr2Col >= 0 ? normRow[addr2Col] : '';
+    const isDupSsn = ssn.length >= 9 && seenSsns.has(ssn);
+    const isPoBox = !isDupSsn && isPoBoxAddress(addr1, addr2);
+
+    if (isDupSsn || isPoBox) {
+      if (isDupSsn) removedSsnRows++;
+      else removedPoBoxRows++;
+
+      /* Clear ONLY person/SSN fields on this row, preserving its good email as a free email-only row */
+      const keptEmail = String(normRow[emailCol] || '').trim();
+      if (keptEmail) {
+        const emailOnlyRow = sheet.columns.map((_, idx) => (idx === emailCol ? keptEmail : ''));
+        workingRows.push(emailOnlyRow);
+        rowMeta.push({ isProcessed: false, hasPerson: false });
+      }
       continue;
     }
 
     if (ssn.length >= 9) seenSsns.add(ssn);
-
-    const cleanPerson = uRow.slice();
-    cleanPerson[emailCol] = '';
-    if (statusCol >= 0 && /^duplicate\b/i.test(String(cleanPerson[statusCol] || '').trim())) {
-      cleanPerson[statusCol] = '';
+    if (statusCol >= 0 && /^duplicate\b/i.test(String(normRow[statusCol] || '').trim())) {
+      normRow[statusCol] = '';
     }
+    workingRows.push(normRow);
+    rowMeta.push({ isProcessed: false, hasPerson: true });
+  }
 
-    const stCode = stateCol >= 0 ? cleanPerson[stateCol] : '';
-    if (ineligibleSignupState(stCode)) {
-      trailingIneligibleStatePersons.push(cleanPerson);
-    } else {
-      eligiblePersons.push(cleanPerson);
+  /* 3. Fill ONLY unpaired person-only rows (`email` blank) using free email-only rows FROM THE BOTTOM UP!
+        Already-paired `(email + person)` rows are NEVER broken or shifted across each other! */
+  const freeEmailIndicesFromBottom = [];
+  for (let i = workingRows.length - 1; i >= 0; i--) {
+    if (!rowMeta[i].isProcessed && !rowMeta[i].hasPerson && String(workingRows[i][emailCol] || '').trim()) {
+      freeEmailIndicesFromBottom.push(i);
     }
   }
 
-  const validPersons = [...eligiblePersons, ...trailingIneligibleStatePersons];
+  let freePtr = 0;
+  /* Eligible-state unpaired persons get free emails first, then any trailing ineligible-state unpaired persons */
+  for (const passIneligible of [false, true]) {
+    for (let i = 0; i < workingRows.length && freePtr < freeEmailIndicesFromBottom.length; i++) {
+      if (rowMeta[i].isProcessed || !rowMeta[i].hasPerson) continue;
+      if (String(workingRows[i][emailCol] || '').trim() !== '') continue;
+      const stCode = stateCol >= 0 ? workingRows[i][stateCol] : '';
+      if (Boolean(ineligibleSignupState(stCode)) !== passIneligible) continue;
 
-  /* 5. Pair unused emails (Col A) 1-to-1 with valid fresh SSN/person blocks top-to-bottom */
-  const pairCount = Math.max(unusedEmails.length, validPersons.length);
-  const rebuiltUnsubmitted = [];
-  for (let i = 0; i < pairCount; i++) {
-    const rowOut = validPersons[i] ? validPersons[i].slice() : sheet.columns.map(() => '');
-    rowOut[emailCol] = unusedEmails[i] || '';
-    if (rowOut.some((cell) => String(cell || '').trim() !== '')) {
-      rebuiltUnsubmitted.push(rowOut);
+      const srcIdx = freeEmailIndicesFromBottom[freePtr++];
+      workingRows[i][emailCol] = workingRows[srcIdx][emailCol];
+      workingRows[srcIdx][emailCol] = '';
     }
   }
 
-  const nextRows = [...processedRows, ...rebuiltUnsubmitted];
+  /* 4. Drop only completely empty rows (e.g. consumed bottom email-only rows) */
+  const nextRows = workingRows.filter((r) => r.some((cell) => String(cell || '').trim() !== ''));
+  let unusedEmailsCount = 0;
+  for (let i = 0; i < nextRows.length; i++) {
+    if (!rowHasProcessedHistory(nextRows[i], histCols) && String(nextRows[i][emailCol] || '').trim()) {
+      unusedEmailsCount++;
+    }
+  }
+
   const prevSig = JSON.stringify(sheet.rows);
   const nextSig = JSON.stringify(nextRows);
   const changed = prevSig !== nextSig;
@@ -1384,7 +1468,7 @@ export function cleanDuplicateSsnRowsInPlace(sheet) {
     removedSsnRows,
     removedPoBoxRows,
     totalCleanedSsns: removedSsnRows + removedPoBoxRows,
-    unusedEmailsKept: unusedEmails.length,
+    unusedEmailsKept: unusedEmailsCount,
   };
 }
 
@@ -1613,36 +1697,160 @@ export function rowToData(id, rowIndex = 0) {
   return out;
 }
 
+const MAILBOX_VAULT_FILE = path.join(DIR, '.mailbox-vault.json');
+
+function readMailboxVaultMap() {
+  try {
+    if (!fs.existsSync(MAILBOX_VAULT_FILE)) return {};
+    const parsed = readJson(MAILBOX_VAULT_FILE);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeMailboxVaultMap(mapObj) {
+  try {
+    ensureDir(DIR);
+    writeJson(MAILBOX_VAULT_FILE, mapObj);
+  } catch {
+    /* ignore disk write failure */
+  }
+}
+
 /**
- * Looks up the mailbox password (from `user@domain.com:mailboxPassword`) across all Accounts sheets
- * when a login helper only received the bare email address.
+ * Persists `email -> mailboxSecretTail` (`password:IMAP_password` or `password:refresh_token:client_id`)
+ * in local gitignored `sheets/.mailbox-vault.json` so paid accounts in `Successful accounts` can still open
+ * their IMAP inbox days later even if old rows in `Accounts Info` were cleared.
+ */
+export function rememberMailboxCredential(rawCellOrEmail, explicitSecret = '') {
+  const parsed = parseEmailWithPassword(String(rawCellOrEmail || '').trim());
+  const cleanEmail = String(parsed.email || '').trim().toLowerCase();
+  const secret = String(explicitSecret || parsed.password || '').trim();
+  if (!cleanEmail || !cleanEmail.includes('@') || !secret) return false;
+
+  const vault = readMailboxVaultMap();
+  if (vault[cleanEmail] === secret) return false;
+  vault[cleanEmail] = secret;
+  writeMailboxVaultMap(vault);
+  return true;
+}
+
+export function rememberMailboxCredentialsFromSheet(sheet) {
+  if (!sheet || !Array.isArray(sheet.columns) || !Array.isArray(sheet.rows)) return 0;
+  const emailCol = sheet.columns.indexOf('email');
+  if (emailCol < 0) return 0;
+
+  const vault = readMailboxVaultMap();
+  let updated = 0;
+  for (const r of sheet.rows) {
+    const cell = String(r?.[emailCol] || '').trim();
+    if (!cell || (!cell.includes(':') && !cell.includes('|'))) continue;
+    const parsed = parseEmailWithPassword(cell);
+    const cleanEmail = String(parsed.email || '').trim().toLowerCase();
+    const secret = String(parsed.password || '').trim();
+    if (!cleanEmail.includes('@') || !secret) continue;
+    if (vault[cleanEmail] !== secret) {
+      vault[cleanEmail] = secret;
+      updated += 1;
+    }
+  }
+  if (updated > 0) {
+    writeMailboxVaultMap(vault);
+  }
+  return updated;
+}
+
+/**
+ * Looks up the mailbox password / app-password / OAuth2 token across all Accounts sheets
+ * and local `sheets/.mailbox-vault.json` when only the bare email address is given.
  */
 export function findMailboxPasswordForEmail(rawEmail) {
   const parsed = parseEmailWithPassword(String(rawEmail || '').trim());
-  if (parsed.password) return parsed.password;
+  if (parsed.password) {
+    rememberMailboxCredential(parsed.email, parsed.password);
+    return parsed.password;
+  }
   const targetEmail = parsed.email.trim().toLowerCase();
-  if (!targetEmail || !fs.existsSync(DIR)) return '';
+  if (!targetEmail) return '';
 
-  for (const f of fs.readdirSync(DIR)) {
-    if (!f.endsWith('.json')) continue;
-    try {
-      const s = readJson(path.join(DIR, f));
-      if (inferSheetCategory(s, s?.id) !== 'accounts') continue;
-      const emailCol = Array.isArray(s.columns) ? s.columns.indexOf('email') : -1;
-      if (emailCol < 0) continue;
-      for (const r of s.rows || []) {
-        const cell = String(r?.[emailCol] || '').trim();
-        if (!cell || !cell.includes(':')) continue;
-        const p = parseEmailWithPassword(cell);
-        if (p.email.trim().toLowerCase() === targetEmail && p.password) {
-          return p.password;
+  if (fs.existsSync(DIR)) {
+    for (const f of fs.readdirSync(DIR)) {
+      if (f.startsWith('.') || !f.endsWith('.json')) continue;
+      try {
+        const s = readJson(path.join(DIR, f));
+        if (inferSheetCategory(s, s?.id) !== 'accounts') continue;
+        const emailCol = Array.isArray(s.columns) ? s.columns.indexOf('email') : -1;
+        if (emailCol < 0) continue;
+        for (const r of s.rows || []) {
+          const cell = String(r?.[emailCol] || '').trim();
+          if (!cell || (!cell.includes(':') && !cell.includes('|'))) continue;
+          const p = parseEmailWithPassword(cell);
+          if (p.email.trim().toLowerCase() === targetEmail && p.password) {
+            rememberMailboxCredential(targetEmail, p.password);
+            return p.password;
+          }
         }
+      } catch {
+        /* ignore unreadable file */
       }
-    } catch {
-      /* ignore unreadable file */
     }
   }
-  return '';
+
+  const vault = readMailboxVaultMap();
+  return String(vault[targetEmail] || '').trim();
+}
+
+/**
+ * Lists paid accounts from `Successful accounts` (newest first) with their 5-day countdown status
+ * and whether IMAP credentials are stored locally for 1-click Dashboard Inbox inspection.
+ */
+export function listPaidAccountsForInbox() {
+  const out = [];
+  const seen = new Set();
+  try {
+    const sa = getSheet(SUCCESS_SHEET_ID);
+    const cols = sa.columns || [];
+    const emailIdx = cols.indexOf('email');
+    const firstIdx = cols.indexOf('firstName');
+    const lastIdx = cols.indexOf('lastName');
+    const createdIdx = cols.indexOf('createdAt');
+    const cdIdx = cols.indexOf('countdown');
+    const rows = Array.isArray(sa.rows) ? sa.rows : [];
+
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i];
+      if (!Array.isArray(r)) continue;
+      const rawMail = emailIdx >= 0 ? String(r[emailIdx] || '').trim() : '';
+      const cleanEmail = String(parseEmailWithPassword(rawMail).email || '').trim();
+      if (!cleanEmail || !cleanEmail.includes('@')) continue;
+      const key = cleanEmail.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const firstName = firstIdx >= 0 ? String(r[firstIdx] || '').trim() : '';
+      const lastName = lastIdx >= 0 ? String(r[lastIdx] || '').trim() : '';
+      const createdAt = createdIdx >= 0 ? String(r[createdIdx] || '').trim() : '';
+      const countdown =
+        createdAt
+          ? formatSuccessCountdownText(createdAt)
+          : cdIdx >= 0
+            ? String(r[cdIdx] || '').trim()
+            : '';
+      const hasCredentials = Boolean(findMailboxPasswordForEmail(rawMail));
+
+      out.push({
+        email: cleanEmail,
+        name: `${firstName} ${lastName}`.trim(),
+        createdAt,
+        countdown,
+        hasCredentials,
+      });
+    }
+  } catch {
+    /* ignore */
+  }
+  return out;
 }
 
 /** Make sure the signup sheet and the successful-accounts sheet both exist. */
@@ -2385,6 +2593,120 @@ export function claimNextAccountRow(id, { workerId = 'W1', startIndex = 0, skipR
   }
 
   return null;
+}
+
+/**
+ * Called when an email fails before account creation (pre-run IMAP live check or email rejected on signup page).
+ * - Never touches or marks the person/SSN as used/not approved, and never shifts any row indices.
+ * - Scans FROM THE BOTTOM OF THE SHEET UP (`length - 1 -> 0`) for an unbooked free email-only row,
+ *   replaces the failed email on `rowIndex` with that free email, and clears the bottom spare cell in-place.
+ * - If no free email-only row is left at the bottom, clears only the bad `email` cell on `rowIndex`.
+ */
+export function replaceOrClearDeadSignupEmail(id, rowIndex, { workerId = null, expectedSsn = '' } = {}) {
+  const sheet = getSheet(id);
+  const emailCol = sheet.columns.indexOf('email');
+  const ssnCol = sheet.columns.indexOf('ssn');
+  if (emailCol < 0) {
+    return { swapped: false, cleared: false };
+  }
+
+  const bookingKey = `${id}:${rowIndex}`;
+  const activeBooking = bookedAccountRows.get(bookingKey);
+  const targetSsnKey = normalizeSsnKey(expectedSsn || activeBooking?.ssnKey || '');
+
+  let targetIdx = rowIndex;
+  if (targetSsnKey && ssnCol >= 0) {
+    const curSsn = sheet.rows[targetIdx] ? normalizeSsnKey(sheet.rows[targetIdx][ssnCol]) : '';
+    if (curSsn !== targetSsnKey) {
+      const foundIdx = sheet.rows.findIndex((r) => Array.isArray(r) && normalizeSsnKey(r[ssnCol]) === targetSsnKey);
+      if (foundIdx >= 0) targetIdx = foundIdx;
+      else return { swapped: false, cleared: false };
+    }
+  }
+  if (!sheet.rows[targetIdx]) {
+    return { swapped: false, cleared: false };
+  }
+
+  const statusCol = sheet.columns.indexOf('status');
+  const payCol = sheet.columns.indexOf('paymentStatus');
+  const verifiedCol = sheet.columns.indexOf('emailVerified');
+  const ficoCol = sheet.columns.indexOf('ficoScore');
+  const profileCol = sheet.columns.indexOf('ixProfileId');
+  const histCols = { statusCol, payCol, verifiedCol, ficoCol, profileCol };
+
+  const targetRow = sheet.rows[targetIdx];
+  if (rowHasProcessedHistory(targetRow, histCols)) {
+    return { swapped: false, cleared: false };
+  }
+
+  const { usedEmails } = collectUsedIdentities(sheet);
+  const deadEmailKey = String(parseEmailWithPassword(targetRow[emailCol]).email || '')
+    .trim()
+    .toLowerCase();
+  if (deadEmailKey) usedEmails.add(deadEmailKey);
+
+  let spareIndex = -1;
+  let spareRawEmail = '';
+  let spareEmailKey = '';
+
+  /* Scan FROM THE BOTTOM UP so free emails at the bottom of the sheet are consumed first */
+  for (let j = sheet.rows.length - 1; j >= 0; j--) {
+    if (j === targetIdx) continue;
+    if (bookedAccountRows.has(`${id}:${j}`)) continue;
+    const candRow = sheet.rows[j];
+    if (!Array.isArray(candRow)) continue;
+    if (rowHasProcessedHistory(candRow, histCols)) continue;
+
+    const rawMail = String(candRow[emailCol] || '').trim();
+    if (!rawMail) continue;
+
+    /* Must be a free email-only row (all non-email columns blank) */
+    const hasNonEmailData = candRow.some((val, idx) => idx !== emailCol && String(val || '').trim() !== '');
+    if (hasNonEmailData) continue;
+
+    const parsed = parseEmailWithPassword(rawMail);
+    const cleanMail = String(parsed.email || '').trim().toLowerCase();
+    if (!cleanMail.includes('@') || !String(parsed.password || '').trim()) continue;
+    if (usedEmails.has(cleanMail)) continue;
+    if (isIdentityCurrentlyBooked('', cleanMail)) continue;
+
+    spareIndex = j;
+    spareRawEmail = rawMail;
+    spareEmailKey = cleanMail;
+    break;
+  }
+
+  if (spareIndex >= 0) {
+    while (sheet.rows[targetIdx].length <= emailCol) sheet.rows[targetIdx].push('');
+    sheet.rows[targetIdx][emailCol] = spareRawEmail;
+    sheet.rows[spareIndex][emailCol] = '';
+    if (activeBooking && (!workerId || activeBooking.workerId === workerId)) {
+      activeBooking.emailKey = spareEmailKey;
+    }
+    rememberMailboxCredential(spareRawEmail);
+    writeJson(file(id), sheet);
+
+    const rawObj = {};
+    sheet.columns.forEach((c, col) => {
+      rawObj[c] = sheet.rows[targetIdx][col] ?? '';
+    });
+    return {
+      swapped: true,
+      cleared: false,
+      targetRowIndex: targetIdx,
+      spareRowIndex: spareIndex,
+      rawEmail: spareRawEmail,
+      normalizedData: normalizeSignupData(rawObj),
+    };
+  }
+
+  while (sheet.rows[targetIdx].length <= emailCol) sheet.rows[targetIdx].push('');
+  sheet.rows[targetIdx][emailCol] = '';
+  if (activeBooking && (!workerId || activeBooking.workerId === workerId)) {
+    activeBooking.emailKey = '';
+  }
+  writeJson(file(id), sheet);
+  return { swapped: false, cleared: true, targetRowIndex: targetIdx };
 }
 
 export function releaseCardBooking(rowIndex, workerId = null) {

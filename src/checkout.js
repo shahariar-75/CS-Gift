@@ -4546,14 +4546,23 @@ async function completeCreditStrongDeviceVerification(
     }
   }
 
-  /* Step B: Fetch OTP code from mail.com (or FirstMail) and enter it on the Credit Strong code screen */
+  /* Step B: Fetch OTP code from GMX/Rambler IMAP, mail.com, or FirstMail and enter it on the Credit Strong code screen */
   const { fetchCreditStrongOtpFromMailCom, isMailComAddress } = await import('./mailcom.js');
+  const { fetchCreditStrongOtpFromImap, getDirectImapLabel, isDirectImapAddress } = await import('./rambler.js');
   const excludeCodes = new Set();
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     checkStop(shouldStop);
     let code = '';
-    if (isMailComAddress(cleanEmail)) {
+    if (isDirectImapAddress(cleanEmail)) {
+      code = await fetchCreditStrongOtpFromImap({
+        email: cleanEmail,
+        password: resolvedMailPassword,
+        excludeCodes,
+        onLog: say,
+        shouldStop,
+      });
+    } else if (isMailComAddress(cleanEmail)) {
       code = await fetchCreditStrongOtpFromMailCom(page.context(), {
         email: cleanEmail,
         password: resolvedMailPassword,
@@ -4692,7 +4701,12 @@ async function completeCreditStrongDeviceVerification(
     }
 
     if (codeRejected && attempt < 2) {
-      say('That verification code was rejected or expired. Requesting a fresh code and checking mail.com again…');
+      const retrySource = isDirectImapAddress(cleanEmail)
+        ? getDirectImapLabel(cleanEmail)
+        : isMailComAddress(cleanEmail)
+          ? 'mail.com'
+          : 'mailbox';
+      say(`That verification code was rejected or expired. Requesting a fresh code and checking ${retrySource} again…`);
       const resendBtn = await findClickableControl(page, {
         textRe: /^(resend|resend\s+code|send\s+new\s+code|send\s+again)$/i,
       });

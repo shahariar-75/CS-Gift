@@ -356,16 +356,25 @@ async function fmPost(path, body) {
 }
 
 /**
- * Sheet format: `user@domain.com:mailboxPassword` (password after first `:` once `@` is present).
+ * Sheet format:
+ * - Standard: `user@domain.com:mailboxPassword`
+ * - Outlook/Hotmail OAuth2: `user@outlook.com:password:refresh_token:client_id` (also accepts `|` delimiter)
  */
 export function parseEmailWithPassword(raw) {
   const s = String(raw ?? '').trim();
   if (!s) return { email: '', password: '' };
   const colon = s.indexOf(':');
-  if (colon > 0 && s.slice(0, colon).includes('@')) {
+  const pipe = s.indexOf('|');
+  const sep =
+    colon > 0 && s.slice(0, colon).includes('@')
+      ? colon
+      : pipe > 0 && s.slice(0, pipe).includes('@')
+        ? pipe
+        : -1;
+  if (sep > 0) {
     return {
-      email: s.slice(0, colon).trim(),
-      password: s.slice(colon + 1).trim(),
+      email: s.slice(0, sep).trim(),
+      password: s.slice(sep + 1).trim(),
     };
   }
   return { email: s, password: '' };
@@ -471,6 +480,13 @@ export async function pollForVerification(
     subjectIncludes,
   } = {}
 ) {
+  const { isDirectImapAddress, pollImapForVerification } = await import('./rambler.js');
+  if (isDirectImapAddress(email)) {
+    return pollImapForVerification(
+      { email, password },
+      { since, timeoutMs, intervalMs: Math.min(intervalMs, 3200), senderIncludes, subjectIncludes }
+    );
+  }
   const sinceMs = typeof since === 'number' ? since : new Date(since).getTime();
   const deadline = Date.now() + timeoutMs;
   let lastErr;

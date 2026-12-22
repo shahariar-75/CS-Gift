@@ -32,6 +32,7 @@ import {
   isWorkingCardWait5mEnabled,
   setWorkingCardWait5mEnabled,
   claimNextAccountRow,
+  replaceOrClearDeadSignupEmail,
   hasBookedOpenCardsOutside,
   getBookingSnapshot,
   clearWorkerBookings,
@@ -39,8 +40,11 @@ import {
   summarizeOpenRowPool,
   extractReferralUrl,
   findCardNumberForAccount,
+  findMailboxPasswordForEmail,
   formatSuccessCountdownText,
   inferSheetCategory,
+  listPaidAccountsForInbox,
+  rememberMailboxCredential,
   resolveCardsSheetId,
   setActiveCardsSheet,
   SUCCESS_SHEET_ID,
@@ -51,9 +55,16 @@ import {
   extractProxyShareAppKey,
   getApiKeysMaskedStatus,
   loadDotEnv,
+  mailboxCredentials,
   resolveProxyShareSubAccountFromAppKey,
   updateEnvApiKeys,
 } from './firstmail.js';
+import {
+  checkImapMailboxLive,
+  getDirectImapLabel,
+  inspectImapInboxMessages,
+  isDirectImapAddress,
+} from './rambler.js';
 import { APP_ROOT, DATA_ROOT, listAvailableFlows, resolveDataPath, resolveFlowFile } from './paths.js';
 import {
   getProxyProvider,
@@ -572,6 +583,67 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
               const { rowIndex, data: sheetData, isRecover } = currentClaim;
 
               try {
+                /* Pre-run IMAP live check (~1-3s) before launching browser / proxy / submitting SSN on new signups */
+                if (!isRecover) {
+                  let emailLiveOk = true;
+                  for (;;) {
+                    if (job?.stopRequested || stopAllWorkers) {
+                      emailLiveOk = false;
+                      break;
+                    }
+                    const mailCreds = mailboxCredentials(sheetData);
+                    if (!isDirectImapAddress(mailCreds.email)) break;
+
+                    const providerLabel = getDirectImapLabel(mailCreds.email);
+                    if (job) {
+                      job.workerStates[workerId] = { row: rowIndex + 1, status: 'checking-email' };
+                    }
+                    wlog(`Checking ${providerLabel} live status for <${mailCreds.email}> before launching browser…`);
+                    const live = await checkImapMailboxLive({
+                      email: mailCreds.email,
+                      password: mailCreds.password,
+                    });
+                    if (live.ok) {
+                      sheetData._imapLiveVerified = true;
+                      wlog(`${providerLabel} live check OK for <${mailCreds.email}>.`);
+                      break;
+                    }
+
+                    if (!live.permanent) {
+                      wlog(
+                        `${providerLabel} check timed out for <${mailCreds.email}> (${live.reason}). Skipping row ${rowIndex + 1} for this pass without removing email.`
+                      );
+                      deferredVerify.add(rowIndex);
+                      emailLiveOk = false;
+                      break;
+                    }
+
+                    const swap = replaceOrClearDeadSignupEmail(opts.sheetId, rowIndex, {
+                      workerId,
+                      expectedSsn: sheetData.ssn,
+                    });
+                    if (swap.swapped) {
+                      for (const k of Object.keys(sheetData)) delete sheetData[k];
+                      Object.assign(sheetData, swap.normalizedData);
+                      const nextMail = mailboxCredentials(sheetData).email;
+                      wlog(
+                        `Email <${mailCreds.email}> failed ${providerLabel} check (${live.reason}). Replaced with free email <${nextMail}> from bottom row ${swap.spareRowIndex + 1} and continuing…`
+                      );
+                      continue;
+                    }
+
+                    wlog(
+                      `Email <${mailCreds.email}> failed ${providerLabel} check (${live.reason}) and no free email is left at the bottom. Removed the bad email from row ${rowIndex + 1} (SSN kept intact) and moving on.`
+                    );
+                    emailLiveOk = false;
+                    break;
+                  }
+
+                  if (!emailLiveOk) {
+                    continue;
+                  }
+                }
+
                 if (!(await waitLaunchSlot())) {
                   break;
                 }
@@ -590,6 +662,10 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
                   setRow(opts.sheetId, rowIndex, { password: sheetData.password });
                 }
 
+                const activeCreds = mailboxCredentials(sheetData);
+                if (activeCreds.email && activeCreds.password) {
+                  rememberMailboxCredential(activeCreds.email, activeCreds.password);
+                }
                 wlog(`Row ${rowIndex + 1}: ${sheetData.firstName || ''} ${sheetData.lastName || ''} <${sheetData.email || 'missing email'}>`);
                 if (sheetData.proxy && !isManagedStickyProxy(sheetData.proxy)) {
                   wlog(`Proxy: ${String(sheetData.proxy).split(':').slice(0, 2).join(':')} (from sheet).`);
@@ -631,6 +707,9 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
                   wlog('Stopped. Remaining open rows were not started.');
                   stopAllWorkers = true;
                   break;
+                }
+                if (summary.outcome === 'email-removed') {
+                  continue;
                 }
                 if (summary.outcome === 'payment-failed') {
                   wlog(`Row ${rowIndex + 1} payment failed. Closed its browser and continuing independently.`);
@@ -842,6 +921,49 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
         claude: getClaudeConfigStatus(),
         proxy: getProxyProviderStatus(),
       });
+    }
+    if (url.pathname === '/api/inbox/accounts' && req.method === 'GET') {
+      const paid = listPaidAccountsForInbox().filter((a) => isDirectImapAddress(a.email));
+      return json(res, 200, { ok: true, accounts: paid });
+    }
+    if (url.pathname === '/api/inbox/messages' && req.method === 'POST') {
+      const body = await readBody(req);
+      const rawInput = String(body?.email || '').trim();
+      if (!rawInput) {
+        return json(res, 400, { ok: false, error: 'Enter an email address or login:password:IMAP_password line.' });
+      }
+      const parsed = mailboxCredentials({ email: rawInput });
+      const cleanEmail = String(parsed.email || '').trim();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return json(res, 400, { ok: false, error: 'Invalid email address format.' });
+      }
+      if (!isDirectImapAddress(cleanEmail)) {
+        return json(res, 400, {
+          ok: false,
+          error: `Direct IMAP reader supports AOL, Yahoo, Outlook/Hotmail (OAuth2), GMX, and Rambler (${cleanEmail} uses webmail).`,
+        });
+      }
+      const resolvedSecret = String(parsed.password || findMailboxPasswordForEmail(cleanEmail) || '').trim();
+      if (!resolvedSecret) {
+        return json(res, 400, {
+          ok: false,
+          error: `No saved IMAP password/token found for ${cleanEmail}. Paste the full email:password:IMAP_password line once and CS GIFT will remember it.`,
+        });
+      }
+      rememberMailboxCredential(cleanEmail, resolvedSecret);
+      try {
+        const inbox = await inspectImapInboxMessages({
+          email: cleanEmail,
+          password: resolvedSecret,
+          maxPerFolder: Math.min(30, Math.max(5, Number(body?.limit) || 15)),
+        });
+        return json(res, 200, { ok: true, ...inbox });
+      } catch (err) {
+        return json(res, 400, {
+          ok: false,
+          error: err?.message || 'Could not connect to IMAP mailbox.',
+        });
+      }
     }
     res.writeHead(404);
     res.end('Not found');

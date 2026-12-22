@@ -12,6 +12,7 @@ import {
   extractReferralUrl,
   releaseReferralLink,
   ineligibleSignupState,
+  replaceOrClearDeadSignupEmail,
   rowReuseBlockReason,
 } from './sheetstore.js';
 import { clickAddressNext, clickConfirm, fillOptionalAddressFields, formatAddressQuery, pickAddressSuggestion, throwIfBlockedPage } from './address-fields.js';
@@ -24,6 +25,23 @@ import { loadSecrets } from './vault.js';
 import { prepareExtendRecorder } from './recorder.js';
 import { mailboxCredentials, parseEmailWithPassword, pollForVerification } from './firstmail.js';
 import { isCreditStrongEmailGateOnPage, isMailComAddress, nudgeVerificationSend, verifyCreditStrongEmail } from './mailcom.js';
+import {
+  checkImapMailboxLive,
+  getDirectImapLabel,
+  isDirectImapAddress,
+  verifyCreditStrongEmailViaImap,
+} from './rambler.js';
+
+function isAutoVerifyMailboxAddress(email) {
+  return isMailComAddress(email) || isDirectImapAddress(email);
+}
+
+async function verifyApprovedMailboxEmail(context, opts = {}) {
+  if (isDirectImapAddress(opts.email)) {
+    return verifyCreditStrongEmailViaImap(context, opts);
+  }
+  return verifyCreditStrongEmail(context, opts);
+}
 import {
   completeApprovedCheckout,
   detectTroubleVerifyingRejection,
@@ -389,7 +407,7 @@ export async function run({
     data.ixProfileId = '';
   }
   if (sheetContext && !String(parseEmailWithPassword(data.email).email || '').includes('@')) {
-    throw new Error('Signup row email is invalid after normalize — use user@domain.com:FirstmailPassword in the sheet.');
+    throw new Error('Signup row email is invalid after normalize — use user@domain.com:password in the sheet.');
   }
   const outDir = path.resolve(reportsDir, `${flow.name}-${stamp()}`);
   ensureDir(outDir);
@@ -430,6 +448,29 @@ export async function run({
     const reuseBlock = rowReuseBlockReason(sheetData || data);
     if (reuseBlock) {
       throw new Error(`Blocked previous/used row from running new signup: ${reuseBlock}`);
+    }
+  }
+
+  /* Pre-launch IMAP live check for standalone / single-row runs when not already verified by dashboard worker loop */
+  if (!resumeAccount && !sheetData?._imapLiveVerified && profileAttempt === 0) {
+    const preflightMailbox = mailboxCredentials(data);
+    if (isDirectImapAddress(preflightMailbox.email)) {
+      const providerLabel = getDirectImapLabel(preflightMailbox.email);
+      const checkMsg = `Checking ${providerLabel} live status for <${preflightMailbox.email}> before launching browser…`;
+      console.log(checkMsg);
+      onLog?.(checkMsg);
+      const live = await checkImapMailboxLive({
+        email: preflightMailbox.email,
+        password: preflightMailbox.password,
+      });
+      if (!live.ok) {
+        throw new Error(
+          `Email <${preflightMailbox.email}> failed ${providerLabel} live check before signup (${live.reason}). Browser was not launched so SSN stays unused.`
+        );
+      }
+      const okMsg = `${providerLabel} live check OK for <${preflightMailbox.email}>.`;
+      console.log(okMsg);
+      onLog?.(okMsg);
     }
   }
 
@@ -1033,7 +1074,8 @@ export async function run({
       };
       if (!resumeAccount && !String(data.paymentStatus || '').trim()) {
         const cleanMail = parseEmailWithPassword(String(data.email || '')).email;
-        const needsMailCheck = isMailComAddress(cleanMail) && Boolean(parseEmailWithPassword(String(data.email || '')).password);
+        const needsMailCheck =
+          isAutoVerifyMailboxAddress(cleanMail) && Boolean(parseEmailWithPassword(String(data.email || '')).password);
         approvedUpdates.paymentStatus = needsMailCheck && !emailAlreadyVerified ? 'needs verify' : 'needs payment';
       }
       if (referredBy) approvedUpdates.referredBy = referredBy;
@@ -1146,7 +1188,7 @@ export async function run({
       };
 
       const handleCreditStrongVerifyPopup = async (targetPage) => {
-        if (!isMailComAddress(mailbox.email) || !mailbox.password) return false;
+        if (!isAutoVerifyMailboxAddress(mailbox.email) || !mailbox.password) return false;
         verifyAlreadyAttempted = true;
         if (sheetContext) {
           setRow(sheetContext.sheetId, sheetContext.rowIndex, {
@@ -1154,15 +1196,16 @@ export async function run({
             paymentStatus: 'needs verify',
           });
         }
+        const providerLabel = isDirectImapAddress(mailbox.email) ? getDirectImapLabel(mailbox.email) : 'mail.com';
         const gateMsg =
-          'Credit Strong is showing "Please verify your email address". Clicking Send another link, verifying in mail.com, and reloading the site…';
+          `Credit Strong is showing "Please verify your email address". Clicking Send another link, verifying via ${providerLabel}, and reloading the site…`;
         console.log(gateMsg);
         onLog?.(gateMsg);
         await activateTabIfHidden(targetPage);
         await nudgeVerificationSend(targetPage, onLog);
         let ok = false;
         try {
-          ok = await verifyCreditStrongEmail(context, {
+          ok = await verifyApprovedMailboxEmail(context, {
             email: mailbox.email,
             password: mailbox.password,
             accountPassword: data.password || '',
@@ -1272,15 +1315,18 @@ export async function run({
         }
       }
 
-      if (!mailVerified && !verifyAlreadyAttempted && !resumeVerify && isMailComAddress(mailbox.email) && mailbox.password) {
-        console.log('Account approved. Opening mail.com in this browser to click Verify Email.');
-        onLog?.('Account approved. Opening mail.com in this browser to click Verify Email.');
+      if (!mailVerified && !verifyAlreadyAttempted && !resumeVerify && isAutoVerifyMailboxAddress(mailbox.email) && mailbox.password) {
+        const startVerifyMsg = isDirectImapAddress(mailbox.email)
+          ? `Account approved. Checking ${getDirectImapLabel(mailbox.email)} to confirm Verify Email in this browser.`
+          : 'Account approved. Opening mail.com in this browser to click Verify Email.';
+        console.log(startVerifyMsg);
+        onLog?.(startVerifyMsg);
         const onGateBefore = await isCreditStrongEmailGateOnPage(applicationPage);
         if (onGateBefore) {
           await nudgeVerificationSend(applicationPage, onLog);
         }
         try {
-          mailVerified = await verifyCreditStrongEmail(context, {
+          mailVerified = await verifyApprovedMailboxEmail(context, {
             email: mailbox.email,
             password: mailbox.password,
             accountPassword: data.password || '',
@@ -1338,12 +1384,12 @@ export async function run({
       let paymentNote = mailVerified
         ? 'Email confirmed. Record the next screens, then click Stop & save.'
         : 'Account approved. Do the next steps in this browser, then click Stop & save.';
-      if (isMailComAddress(mailbox.email) && mailbox.password && !mailVerified) {
+      if (isAutoVerifyMailboxAddress(mailbox.email) && mailbox.password && !mailVerified) {
         leaveOpen = unattended ? false : !mailStillLoading;
         paymentNote =
           mailStillLoading && !unattended
             ? 'mail.com is still loading. The browser stays open.'
-            : 'Email was not verified yet. This profile stays saved so the next run opens the mailbox again.';
+            : 'Email was not verified yet. This profile stays saved so the next run checks the mailbox again.';
         if (sheetContext) {
           setRow(sheetContext.sheetId, sheetContext.rowIndex, {
             emailVerified: '',
@@ -1355,7 +1401,7 @@ export async function run({
         console.log(paymentNote);
         onLog?.(paymentNote);
       }
-      if (!isMailComAddress(mailbox.email) || mailVerified) {
+      if (!isAutoVerifyMailboxAddress(mailbox.email) || mailVerified) {
         const persistApprovedFico = (score) => {
           const clean = String(score || '').trim();
           if (clean && sheetContext) {
@@ -1378,7 +1424,8 @@ export async function run({
           failedPaymentTrials,
           workerId,
           onFicoScore: persistApprovedFico,
-          onVerifyEmailGate: isMailComAddress(mailbox.email) && mailbox.password ? handleCreditStrongVerifyPopup : null,
+          onVerifyEmailGate:
+            isAutoVerifyMailboxAddress(mailbox.email) && mailbox.password ? handleCreditStrongVerifyPopup : null,
           onLog,
           shouldStop,
         });
@@ -1624,6 +1671,78 @@ export async function run({
         });
       }
     }
+    /* If Credit Strong says this email already has an account BEFORE the SSN was submitted, swap in a free email from the bottom and continue, or remove email & close browser */
+    if (err.code === 'ACCOUNT_EXISTS' && !resumeAccount && !accountRegisteredOnSite && sheetContext) {
+      await browser?.close({ deleteProfile: true }).catch(() => {});
+      ixCreated = false;
+      setRow(sheetContext.sheetId, sheetContext.rowIndex, { ixProfileId: '' });
+
+      while (!shouldStop?.()) {
+        const swap = replaceOrClearDeadSignupEmail(sheetContext.sheetId, sheetContext.rowIndex, {
+          workerId,
+          expectedSsn: data.ssn,
+        });
+        if (!swap.swapped) {
+          const noFreeMsg = `Email <${data.email}> already has a Credit Strong account and no free email is left at the bottom. Removed the email and closed the browser (SSN kept unused).`;
+          console.log(noFreeMsg);
+          onLog?.(noFreeMsg);
+          return {
+            flow: flow.name,
+            finishedAt: new Date().toISOString(),
+            submitted: false,
+            stoppedBeforeFinal: false,
+            outcome: 'email-removed',
+            outcomeLabel: 'Removed already-used email (no free email left)',
+            finalUrl: err.pageUrl || '',
+            results: [],
+          };
+        }
+
+        const nextCreds = mailboxCredentials(swap.normalizedData);
+        if (isDirectImapAddress(nextCreds.email)) {
+          const prov = getDirectImapLabel(nextCreds.email);
+          onLog?.(`Checking ${prov} live status for replacement email <${nextCreds.email}> from bottom row ${swap.spareRowIndex + 1}…`);
+          const live = await checkImapMailboxLive(nextCreds);
+          if (!live.ok && live.permanent) {
+            onLog?.(`Replacement email <${nextCreds.email}> also failed ${prov} check (${live.reason}). Trying next free email from bottom…`);
+            continue;
+          }
+          if (live.ok) swap.normalizedData._imapLiveVerified = true;
+        }
+
+        const swapMsg = `Email <${data.email}> already has a Credit Strong account. Replaced with free email <${nextCreds.email}> from bottom row ${swap.spareRowIndex + 1} and continuing account creation…`;
+        console.log(swapMsg);
+        onLog?.(swapMsg);
+        handingOffMaintenance = true;
+        return run({
+          flowPath,
+          dataPath,
+          secretsPath,
+          submit,
+          headless,
+          reportsDir,
+          stepTimeout,
+          extendOnUnknown,
+          data: {
+            ...swap.normalizedData,
+            password: data.password || swap.normalizedData.password || '',
+            ixProfileId: '',
+            _claimedReferredBy: referredBy,
+          },
+          sheetContext,
+          onLog,
+          profileAttempt: 0,
+          browser: browserMode,
+          planCardTrials,
+          failedPaymentTrials,
+          workerId,
+          unattended,
+          shouldStop,
+          onInterrupt,
+        });
+      }
+    }
+
     if (err.code === 'ADDRESS_REJECTED' || err.code === 'STATE_INELIGIBLE' || err.code === 'SSN_IN_USE' || err.code === 'ACCOUNT_EXISTS') {
       const why = {
         SSN_IN_USE: 'SSN is already in the Credit Strong system',
