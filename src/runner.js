@@ -404,7 +404,9 @@ export async function run({
     data._rotateProxy = true;
     data._prevProxy = String(sheetData?._prevProxy || data.proxy || '');
     data.proxy = '';
-    data.ixProfileId = '';
+    if (!sheetData?._keepSavedProfileOnProxyRotate) {
+      data.ixProfileId = '';
+    }
   }
   if (sheetContext && !String(parseEmailWithPassword(data.email).email || '').includes('@')) {
     throw new Error('Signup row email is invalid after normalize — use user@domain.com:password in the sheet.');
@@ -1603,25 +1605,40 @@ export async function run({
       const maxTries = err.code === 'MAINTENANCE' ? 5 : 2;
       const usedProxy = String(data?.proxy || sheetData?.proxy || '');
       const nextTry = profileAttempt + 1;
+      const shouldResumeApprovedOnRetry = Boolean(resumeAccount || keepProfile);
+      const keepSavedProfileId =
+        shouldResumeApprovedOnRetry && ixProfileId && nextTry === 1 && err.code !== 'MAINTENANCE'
+          ? String(ixProfileId)
+          : '';
+
       const reasonLabel =
         err.code === 'MAINTENANCE'
           ? `Maintenance page on ${browserLabel(browserMode)} profile ${ixProfileId || '?'}`
           : `Browser closed unexpectedly or proxy stopped responding on ${browserLabel(browserMode)} profile ${ixProfileId || '?'}`;
-      const retryMsg = `${reasonLabel}. Closing old profile, rotating to a new proxy, and retrying automatically (attempt ${nextTry}/${maxTries}).`;
+      const retryMsg = keepSavedProfileId
+        ? `${reasonLabel}. Closing window, assigning a fresh live proxy to this saved profile, and reopening automatically (attempt ${nextTry}/${maxTries}).`
+        : `${reasonLabel}. Closing old profile, rotating to a new proxy, and retrying automatically (attempt ${nextTry}/${maxTries}).`;
       console.log(retryMsg);
       onLog?.(retryMsg);
-      if (sheetContext) setRow(sheetContext.sheetId, sheetContext.rowIndex, { ixProfileId: '', proxy: '' });
-      if (browser) {
-        await browser.close({ deleteProfile: true }).catch(() => {});
-      } else if (ixProfileId) {
-        await deleteAutomationProfile(ixProfileId, browserMode).catch(() => {});
+
+      if (keepSavedProfileId) {
+        if (sheetContext) setRow(sheetContext.sheetId, sheetContext.rowIndex, { proxy: '' });
+        if (browser) {
+          await browser.close({ deleteProfile: false }).catch(() => {});
+        }
+      } else {
+        if (sheetContext) setRow(sheetContext.sheetId, sheetContext.rowIndex, { ixProfileId: '', proxy: '' });
+        if (browser) {
+          await browser.close({ deleteProfile: true }).catch(() => {});
+        } else if (ixProfileId) {
+          await deleteAutomationProfile(ixProfileId, browserMode).catch(() => {});
+        }
       }
       ixCreated = false;
       if (nextTry >= maxTries && err.code === 'MAINTENANCE') {
         throw new Error(`Five ${browserLabel(browserMode)} profiles in a row opened the Credit Strong maintenance page. Stopped.`);
       }
       if (nextTry <= maxTries) {
-        const shouldResumeApprovedOnRetry = Boolean(resumeAccount || keepProfile);
         const latestRowSnapshot =
           sheetContext && sheetData && typeof sheetData === 'object'
             ? { ...sheetData, ...(shouldResumeApprovedOnRetry ? { status: 'approved' } : {}) }
@@ -1630,18 +1647,20 @@ export async function run({
           latestRowSnapshot && typeof latestRowSnapshot === 'object'
             ? {
                 ...latestRowSnapshot,
-                ixProfileId: '',
+                ixProfileId: keepSavedProfileId,
                 proxy: '',
                 _rotateProxy: true,
+                _keepSavedProfileOnProxyRotate: Boolean(keepSavedProfileId),
                 _prevProxy: usedProxy,
                 _claimedReferredBy: referredBy,
                 _resumeApprovedRetry: shouldResumeApprovedOnRetry,
                 _accountRegisteredOnSite: accountRegisteredOnSite,
               }
             : {
-                ixProfileId: '',
+                ixProfileId: keepSavedProfileId,
                 proxy: '',
                 _rotateProxy: true,
+                _keepSavedProfileOnProxyRotate: Boolean(keepSavedProfileId),
                 _prevProxy: usedProxy,
                 _claimedReferredBy: referredBy,
                 _resumeApprovedRetry: shouldResumeApprovedOnRetry,

@@ -219,6 +219,31 @@ export async function deleteIxProfile(profileId, opts) {
   await post('profile-delete', { profile_id: id }, opts).catch(() => {});
 }
 
+/** Updates custom proxy on an existing saved ixBrowser profile in-place (preserving cookies & fingerprint). */
+export async function updateIxProfileProxy(profileId, proxy_config, opts) {
+  const id = Number(profileId);
+  if (!id || !proxy_config || proxy_config.proxy_type === 'direct' || !proxy_config.proxy_ip) return false;
+  await closeIxProfile(id, opts);
+  try {
+    await post(
+      'profile-update-proxy-for-custom-proxy',
+      {
+        profile_id: id,
+        proxy_info: proxy_config,
+      },
+      opts
+    );
+    return true;
+  } catch {
+    try {
+      await post('profile-update', { profile_id: id, proxy_config }, opts);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 /** Env SFBOT_IX_PROFILE_ID, or sheet field ixProfileId (manual / legacy runs). */
 export function resolveIxProfileId({ data } = {}) {
   const fromEnv = process.env.SFBOT_IX_PROFILE_ID;

@@ -4940,6 +4940,30 @@ export async function ensureCreditStrongSignedIn(
   return false;
 }
 
+async function inspectPageProxyOrNetworkFailure(page) {
+  if (!page) return '';
+  let cur = '';
+  try {
+    cur = page.url() || '';
+  } catch {
+    return 'detached tab';
+  }
+  if (/^(?:chrome-error|edge-error):/i.test(cur)) {
+    const errText = await page.locator('body').innerText({ timeout: 800 }).catch(() => '');
+    const codeMatch = errText.match(/\bERR_[A-Z0-9_]+\b/);
+    return codeMatch ? codeMatch[0] : 'chrome-error';
+  }
+  const bodySnippet = await page.locator('body').innerText({ timeout: 800 }).catch(() => '');
+  const netMatch = bodySnippet.match(
+    /\b(?:ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED|ERR_NO_SUPPORTED_PROXIES|ERR_TIMED_OUT|ERR_CONNECTION_TIMED_OUT|ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_EMPTY_RESPONSE|ERR_NAME_NOT_RESOLVED)\b/i
+  );
+  if (netMatch) return netMatch[0];
+  if (/this site can['’]t be reached|took too long to respond|unable to connect to the proxy/i.test(bodySnippet)) {
+    return "This site can't be reached";
+  }
+  return '';
+}
+
 /**
  * Opens an authenticated Credit Strong route (e.g. /Consumer/home or /Consumer/my-profile/payment-method),
  * waiting through Angular SPA cold-boot and AuthGuard redirects (/Consumer/home -> /login/expired -> /login)
@@ -4948,12 +4972,21 @@ export async function ensureCreditStrongSignedIn(
 export async function openAuthenticatedCreditStrongPage(
   page,
   targetUrl = 'https://apply.creditstrong.com/Consumer/home',
-  { email, password, mailboxPassword = '', shouldStop = null, log = null, timeoutMs = 36000 } = {}
+  {
+    email,
+    password,
+    mailboxPassword = '',
+    shouldStop = null,
+    log = null,
+    timeoutMs = 36000,
+    throwOnDeadProxy = false,
+  } = {}
 ) {
   const started = Date.now();
   let deadline = started + timeoutMs;
   let loginAttempts = 0;
   let forcedLoginRoute = false;
+  let deadProxyRetried = false;
 
   const isAuthenticatedShellMounted = async () =>
     page
@@ -4999,11 +5032,29 @@ export async function openAuthenticatedCreditStrongPage(
     !/apply\.creditstrong\.com/i.test(curUrl) ||
     (!curUrl.toLowerCase().includes(wantPath.toLowerCase()) && !/\/login/i.test(curUrl))
   ) {
-    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+    await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 22000 }).catch(() => {});
   }
 
   while (Date.now() < deadline) {
     if (shouldStop) checkStop(shouldStop);
+
+    const proxyFail = await inspectPageProxyOrNetworkFailure(page);
+    if (proxyFail) {
+      if (!deadProxyRetried) {
+        deadProxyRetried = true;
+        await sleep(1500);
+        if (shouldStop) checkStop(shouldStop);
+        await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+        const retryFail = await inspectPageProxyOrNetworkFailure(page);
+        if (!retryFail) continue;
+      }
+      if (throwOnDeadProxy) {
+        const deadErr = new Error(`Saved profile proxy could not reach Credit Strong (${proxyFail}).`);
+        deadErr.code = 'DEAD_PROFILE_PROXY';
+        throw deadErr;
+      }
+      return false;
+    }
 
     if (await detectTroubleVerifyingRejection(page)) return true;
 
@@ -5115,6 +5166,7 @@ async function settleApprovedEntryScreen(
       shouldStop,
       log,
       timeoutMs: 32000,
+      throwOnDeadProxy: true,
     });
   }
 

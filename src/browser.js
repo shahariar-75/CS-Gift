@@ -7,6 +7,7 @@ import {
   ixApiReachable,
   openIxProfile,
   resolveIxProfileId,
+  updateIxProfileProxy,
 } from './ixbrowser.js';
 import {
   closeMostLoginProfile,
@@ -14,7 +15,9 @@ import {
   deleteMostLoginProfile,
   ensureMostLoginReady,
   openMostLoginProfile,
+  updateMostLoginProfileProxy,
 } from './mostlogin.js';
+import { isSavedProxyLineHealthy, resolveProxyForAccount } from './proxy.js';
 
 loadDotEnv();
 
@@ -168,6 +171,61 @@ export async function launchBrowser({
       if (data) data.ixProfileId = String(id);
     }
     if (!id) throw new Error('This approved account has no saved browser profile to reopen.');
+
+    /* Before opening an existing saved profile, verify its sticky proxy session is still alive;
+       if expired/dead (or _rotateProxy requested), swap a fresh live proxy onto this profile in-place! */
+    if (!created && forceSheetProfile) {
+      const savedProxyStr = String(data?.proxy || '').trim();
+      let needProxyRefresh = Boolean(data?._rotateProxy);
+      let refreshWhy = needProxyRefresh ? 'proxy rotation requested' : '';
+
+      if (!needProxyRefresh) {
+        if (!savedProxyStr) {
+          needProxyRefresh = true;
+          refreshWhy = 'no proxy saved on row';
+        } else {
+          const health = await isSavedProxyLineHealthy(savedProxyStr, { timeoutMs: 4500 });
+          if (!health.ok) {
+            needProxyRefresh = true;
+            refreshWhy = health.reason || 'sticky session expired';
+          }
+        }
+      }
+
+      if (needProxyRefresh) {
+        blog(
+          `sfbot: saved ${browserLabel(mode)} profile proxy is offline/expired (${refreshWhy}) — assigning a fresh live proxy before opening.`,
+          onLog
+        );
+        const rotateInput = {
+          ...data,
+          _rotateProxy: true,
+          _prevProxy: String(data?._prevProxy || savedProxyStr || ''),
+        };
+        const freshProxy = await resolveProxyForAccount(rotateInput, sheetContext);
+        if (data && typeof data === 'object' && rotateInput.proxy) {
+          data.proxy = rotateInput.proxy;
+        }
+        if (freshProxy && freshProxy.proxy_type !== 'direct') {
+          const updatedInPlace =
+            mode === 'mostlogin'
+              ? await updateMostLoginProfileProxy(id, freshProxy).catch(() => false)
+              : await updateIxProfileProxy(id, freshProxy).catch(() => false);
+          if (updatedInPlace) {
+            blog(
+              `sfbot: updated saved ${browserLabel(mode)} profile ${id} with fresh proxy (${freshProxy.proxy_ip}:${freshProxy.proxy_port}).`,
+              onLog
+            );
+          } else if (mode !== 'mostlogin') {
+            /* Fallback if an older ixBrowser build rejected in-place proxy edit: recreate profile so it uses the fresh proxy */
+            const recoveryUrl = startUrl || 'https://apply.creditstrong.com/Consumer/home';
+            id = await createProfileForAccount({ data, sheetContext, startUrl: recoveryUrl });
+            created = true;
+            if (data) data.ixProfileId = String(id);
+          }
+        }
+      }
+    }
   } else if (createFromSheet) {
     if (data?.ixProfileId) {
       await deleteAutomationProfile(data.ixProfileId, mode);

@@ -513,6 +513,17 @@ function mostLoginProxyBody(profileId, proxy) {
   return body;
 }
 
+/** Updates the proxy on an existing saved MostLogin profile in-place (preserving cookies & fingerprint). */
+export async function updateMostLoginProfileProxy(profileId, proxy) {
+  const id = trim(profileId);
+  if (!/^[0-9a-f]{32}$/i.test(id)) return false;
+  const proxyBody = mostLoginProxyBody(id, proxy);
+  if (!proxyBody) return false;
+  await closeMostLoginProfile(id);
+  await post('/api/profile/updateProfileBaseProxy', proxyBody);
+  return true;
+}
+
 /** Create a MostLogin profile for one sheet row and attach its proxy. */
 export async function createMostLoginProfile({ data, sheetContext }) {
   const proxy = await resolveProxyForAccount(data, sheetContext);

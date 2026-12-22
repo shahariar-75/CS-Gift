@@ -370,6 +370,97 @@ export async function proxyShareProxyLine(
 }
 
 /**
+ * Strictly checks whether a saved proxy line (sticky HTTP residential session or custom SOCKS5 proxy)
+ * is still alive and passing traffic right now (~0.4-4.5s).
+ * - For HTTP/HTTPS proxies: sends `GET http://detectportal.firefox.com/success.txt` so both ProxyShare and LokiProxy
+ *   must allocate and route through the real residential peer IP (catching expired sticky sessions, 407, 502, 503, and dead routers).
+ * - For SOCKS5 proxies: performs a 3-byte SOCKS5 greeting handshake.
+ */
+export function isSavedProxyLineHealthy(rawProxyLine, { timeoutMs = 4500 } = {}) {
+  const raw = trim(rawProxyLine);
+  if (!raw) {
+    return Promise.resolve({ ok: false, reason: 'missing saved proxy' });
+  }
+  const inferredType = isManagedStickyProxy(raw) ? 'http' : undefined;
+  const cfg = parseProxyString(raw, inferredType);
+  if (!cfg || !cfg.proxy_ip || !cfg.proxy_port) {
+    return Promise.resolve({ ok: false, reason: 'invalid saved proxy format' });
+  }
+
+  const host = cfg.proxy_ip;
+  const port = Number(cfg.proxy_port);
+  if (!Number.isInteger(port) || port <= 0) {
+    return Promise.resolve({ ok: false, reason: 'invalid proxy port' });
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    let buf = Buffer.alloc(0);
+    const socket = new net.Socket();
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.destroy();
+      } catch {
+        /* ignore */
+      }
+      resolve(result);
+    };
+
+    socket.setTimeout(timeoutMs);
+
+    if (cfg.proxy_type === 'socks5') {
+      socket.on('connect', () => {
+        socket.write(Buffer.from([0x05, 0x02, 0x00, 0x02]));
+      });
+      socket.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        if (buf.length >= 2) {
+          const ok = buf[0] === 0x05 && buf[1] !== 0xff;
+          finish(ok ? { ok: true } : { ok: false, reason: 'SOCKS5 auth method rejected' });
+        }
+      });
+    } else {
+      socket.on('connect', () => {
+        const hasAuth = Boolean(cfg.proxy_user || cfg.proxy_password);
+        const authHeader = hasAuth
+          ? `Proxy-Authorization: Basic ${Buffer.from(`${cfg.proxy_user || ''}:${cfg.proxy_password || ''}`).toString('base64')}\r\n`
+          : '';
+        const reqHead =
+          'GET http://detectportal.firefox.com/success.txt HTTP/1.1\r\n' +
+          'Host: detectportal.firefox.com\r\n' +
+          authHeader +
+          'Connection: close\r\n\r\n';
+        socket.write(reqHead);
+      });
+      socket.on('data', (chunk) => {
+        buf = Buffer.concat([buf, chunk]);
+        const headStr = buf.toString('latin1', 0, Math.min(buf.length, 320));
+        const m = headStr.match(/^HTTP\/1\.[01]\s+(\d{3})\b/i);
+        if (m) {
+          const code = Number(m[1]);
+          finish(
+            code === 200
+              ? { ok: true, statusCode: 200 }
+              : { ok: false, statusCode: code, reason: `HTTP ${code}` }
+          );
+        } else if (buf.length > 320) {
+          finish({ ok: false, reason: 'non-HTTP response from proxy' });
+        }
+      });
+    }
+
+    socket.on('timeout', () => finish({ ok: false, reason: 'proxy session timed out' }));
+    socket.on('error', (err) => finish({ ok: false, reason: err?.code || err?.message || 'proxy connection error' }));
+    socket.on('close', () => finish({ ok: false, reason: 'proxy closed connection before replying' }));
+
+    socket.connect(port, host);
+  });
+}
+
+/**
  * Optional remote proxy pool. Set SFBOT_PROXY_API_URL (GET or POST JSON).
  * Response: { proxy } string, or { proxyIp, proxyPort, proxyUser, proxyPassword, proxyType }.
  * Query/body includes row fields when POST (merged with { rowIndex, sheetId }).
