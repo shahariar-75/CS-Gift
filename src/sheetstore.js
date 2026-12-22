@@ -2945,6 +2945,34 @@ export function hasBookedOpenCardsOutside(excludeRows = new Set()) {
   );
 }
 
+/**
+ * Evaluates whether a worker is allowed to open a new browser / claim a new account row right now.
+ * Never counts 20-minute (or 5-minute) cooling cards as ready — if no ready or in-flight cards exist,
+ * `hasAnyReadyOrInFlight` is false so new browser launches stop immediately while active browsers finish.
+ */
+export function getOpenCardLaunchStatus({ activeBrowsers = 0 } = {}) {
+  const openCards = listOpenCards();
+  const unbookedOpenCards = openCards.filter(
+    (c) => !bookedCardRows.has(c.rowIndex) && !isCardNumberBooked(c.cardNumber)
+  );
+  const bookedInFlightCount = bookedCardRows.size;
+  const hasAnyReadyOrInFlight = openCards.length > 0 || bookedInFlightCount > 0;
+  const hasReusableWorkingCard = openCards.some((c) => c.works);
+  const browsersAwaitingCard = Math.max(0, Number(activeBrowsers || 0) - bookedInFlightCount);
+  const canLaunchNewBrowser =
+    unbookedOpenCards.length > 0 &&
+    (hasReusableWorkingCard || unbookedOpenCards.length > browsersAwaitingCard);
+
+  return {
+    totalOpen: openCards.length,
+    unbookedOpen: unbookedOpenCards.length,
+    bookedInFlight: bookedInFlightCount,
+    hasAnyReadyOrInFlight,
+    hasReusableWorkingCard,
+    canLaunchNewBrowser,
+  };
+}
+
 export function clearWorkerBookings(workerId) {
   if (!workerId) return;
   for (const [k, v] of bookedAccountRows.entries()) {

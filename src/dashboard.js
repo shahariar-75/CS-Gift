@@ -30,6 +30,7 @@ import {
   markUnsupportedCardRows,
   listOpenCards,
   listCoolingCards,
+  getOpenCardLaunchStatus,
   isWorkingCardWait5mEnabled,
   setWorkingCardWait5mEnabled,
   claimNextAccountRow,
@@ -869,6 +870,17 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
           );
         }
 
+        const initialCardPool = getOpenCardLaunchStatus({ activeBrowsers: 0 });
+        if (!initialCardPool.hasAnyReadyOrInFlight) {
+          const coolingCount = listCoolingCards().length;
+          appendJobLog(
+            coolingCount > 0
+              ? `No ready cards available in Payment cards sheet (${coolingCount} card(s) still in cooldown — bot does not wait for cooling cards). Stopping without opening any browsers.\n`
+              : 'No usable cards available in Payment cards sheet. Add cards before starting a run.\n'
+          );
+          return;
+        }
+
         const pool = summarizeOpenRowPool(opts.sheetId, startIndex);
         appendJobLog(
           `Queue check: ${pool.recoverable} saved approved profile(s) to resume + ${pool.runnableNew} open new row(s) ready (${pool.recoverable + pool.runnableNew} claimable across ${workerCount} worker(s)).\n`
@@ -885,18 +897,27 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
         }
 
         const deferredVerify = new Set();
-        const deferredNeedsCard = new Set();
-        let lastPoolCooldownLogKey = '';
         let stopAllWorkers = false;
+        let stoppedForNoCards = false;
+        let loggedNoCardsStop = false;
         let totalRan = 0;
         let busyWorkers = 0;
         let nextAllowedLaunchAt = 0;
 
-        const formatPoolCooldown = (ms) => {
-          const sec = Math.max(1, Math.ceil(Number(ms || 0) / 1000));
-          const m = Math.floor(sec / 60);
-          const s = sec % 60;
-          return m > 0 ? `${m}m ${s}s` : `${s}s`;
+        const triggerNoCardsStop = (logFn = (msg) => appendJobLog(`${msg}\n`), { selfFinishing = false } = {}) => {
+          stopAllWorkers = true;
+          stoppedForNoCards = true;
+          if (!loggedNoCardsStop) {
+            loggedNoCardsStop = true;
+            const coolingCount = listCoolingCards().length;
+            const coolingNote = coolingCount > 0 ? ` (${coolingCount} card(s) in cooldown — not waiting)` : '';
+            const otherActive = Math.max(0, busyWorkers - (selfFinishing ? 1 : 0));
+            logFn(
+              otherActive > 0
+                ? `No ready cards remaining in Payment cards sheet${coolingNote}. Stopping new browsers while ${otherActive} currently running browser(s) finish.`
+                : `No ready cards remaining in Payment cards sheet${coolingNote}. Stopping.`
+            );
+          }
         };
 
         const waitLaunchSlot = async () => {
@@ -919,16 +940,15 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
           const prefix = workerCount > 1 ? `[${workerId}] ` : '';
           const wlog = (line) => appendJobLog(`${prefix}${line}\n`);
 
-          /* Claim the initial row synchronously before any await unless all remaining cards are cooling down */
-          const onlyCoolingAtStart =
-            !!opts.submit && listOpenCards().length === 0 && listCoolingCards().length > 0;
-          let pendingClaim = onlyCoolingAtStart
-            ? null
-            : claimNextAccountRow(opts.sheetId, {
+          /* Claim initial row synchronously only if enough ready cards exist for another concurrent browser */
+          const startCardPool = getOpenCardLaunchStatus({ activeBrowsers: busyWorkers });
+          let pendingClaim = startCardPool.canLaunchNewBrowser
+            ? claimNextAccountRow(opts.sheetId, {
                 workerId,
                 startIndex,
                 skipRecoverIndexes: [...deferredVerify],
-              });
+              })
+            : null;
           if (pendingClaim) {
             busyWorkers += 1;
             if (job) {
@@ -945,42 +965,25 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
               pendingClaim = null;
 
               if (!currentClaim) {
-                /* If all immediately open cards are temporarily cooling down (5m/20m gap), wait with browsers closed before opening new rows */
-                if (
-                  opts.submit &&
-                  listOpenCards().length === 0 &&
-                  !hasBookedOpenCardsOutside() &&
-                  listCoolingCards().length > 0
-                ) {
-                  const soonest = listCoolingCards()[0];
-                  if (soonest) {
-                    const logKey = `${soonest.rowIndex}:${soonest.cooldownUntil}`;
-                    if (lastPoolCooldownLogKey !== logKey) {
-                      lastPoolCooldownLogKey = logKey;
-                      const gapDesc =
-                        soonest.cooldownReason === '5m-after-work' ? '5-min working-card cooldown' : '20-min retry cooldown';
-                      wlog(
-                        `Waiting ${formatPoolCooldown(soonest.cooldownMsRemaining)} for card ending ${soonest.cardNumber.slice(-4)} (${gapDesc}) before opening next account…`
-                      );
-                    }
-                    if (job) {
-                      job.workerStates[workerId] = { row: null, status: 'cooldown-wait' };
-                    }
-                    const waitSliceEnd = Date.now() + Math.min(1000, soonest.cooldownMsRemaining + 100);
-                    while (Date.now() < waitSliceEnd && !job?.stopRequested && !stopAllWorkers) {
-                      await sleep(250);
-                    }
-                    if (listOpenCards().length > 0 && deferredNeedsCard.size > 0) {
-                      for (const idx of deferredNeedsCard) deferredVerify.delete(idx);
-                      deferredNeedsCard.clear();
-                    }
-                    continue;
-                  }
+                const cardPool = getOpenCardLaunchStatus({ activeBrowsers: busyWorkers });
+                if (!cardPool.hasAnyReadyOrInFlight) {
+                  triggerNoCardsStop(wlog);
+                  break;
                 }
-
-                if (listOpenCards().length > 0 && deferredNeedsCard.size > 0) {
-                  for (const idx of deferredNeedsCard) deferredVerify.delete(idx);
-                  deferredNeedsCard.clear();
+                if (!cardPool.canLaunchNewBrowser) {
+                  /* Active sibling browser(s) already cover all remaining unbooked card(s) — wait with 0 extra browsers open */
+                  if (busyWorkers === 0) {
+                    triggerNoCardsStop(wlog);
+                    break;
+                  }
+                  if (job) {
+                    job.workerStates[workerId] = { row: null, status: 'standby' };
+                  }
+                  const waitEnd = Date.now() + 400;
+                  while (Date.now() < waitEnd && !job?.stopRequested && !stopAllWorkers && busyWorkers > 0) {
+                    await sleep(200);
+                  }
+                  continue;
                 }
 
                 currentClaim = claimNextAccountRow(opts.sheetId, {
@@ -1077,6 +1080,10 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
                 if (!(await waitLaunchSlot())) {
                   break;
                 }
+                if (!getOpenCardLaunchStatus({ activeBrowsers: Math.max(0, busyWorkers - 1) }).hasAnyReadyOrInFlight) {
+                  triggerNoCardsStop(wlog, { selfFinishing: true });
+                  break;
+                }
                 if (job) {
                   job.workerStates[workerId] = { row: rowIndex + 1, status: 'running' };
                 }
@@ -1151,14 +1158,8 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
                     `Row ${rowIndex + 1} approved, but all card trials failed (${summary.outcomeLabel || 'card trials exhausted'}). Removed ${browserName} profile.`
                   );
                   if (isRecover) deferredVerify.add(rowIndex);
-                  if (
-                    summary.noCardsLeft &&
-                    listOpenCards().length === 0 &&
-                    !hasBookedOpenCardsOutside() &&
-                    listCoolingCards().length === 0
-                  ) {
-                    wlog('No usable cards remaining in Payment cards sheet. Stopping before starting new rows.');
-                    stopAllWorkers = true;
+                  if (listOpenCards().length === 0 && !hasBookedOpenCardsOutside()) {
+                    triggerNoCardsStop(wlog, { selfFinishing: true });
                     break;
                   }
                   continue;
@@ -1166,20 +1167,11 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
 
                 if (summary.outcome === 'needs-payment') {
                   deferredVerify.add(rowIndex);
-                  if (!summary.noCardsLeft && listCoolingCards().length > 0) {
-                    deferredNeedsCard.add(rowIndex);
-                  }
                   wlog(
                     `Row ${rowIndex + 1} approved with card trials remaining (${summary.outcomeLabel || 'needs payment'}). Kept ${browserName} profile saved.`
                   );
-                  if (
-                    summary.noCardsLeft &&
-                    listOpenCards().length === 0 &&
-                    !hasBookedOpenCardsOutside() &&
-                    listCoolingCards().length === 0
-                  ) {
-                    wlog('No usable cards remaining in Payment cards sheet. Stopping before starting new rows.');
-                    stopAllWorkers = true;
+                  if (listOpenCards().length === 0 && !hasBookedOpenCardsOutside()) {
+                    triggerNoCardsStop(wlog, { selfFinishing: true });
                     break;
                   }
                   continue;
@@ -1260,6 +1252,8 @@ export function startDashboard({ port = 3847, host = '0.0.0.0' } = {}) {
           await Promise.all(Array.from({ length: workerCount }, (_, i) => runWorker(i + 1)));
           if (job?.stopRequested) {
             appendJobLog('Stopped by user.\n');
+          } else if (stoppedForNoCards) {
+            appendJobLog('All active browsers finished. Run stopped because no ready cards remain.\n');
           } else if (!stopAllWorkers) {
             appendJobLog(totalRan ? 'All open rows are done.\n' : 'No open signup row.\n');
           }

@@ -3913,7 +3913,7 @@ function notPaid(note, { exhaustedTrials = false, trialsRemaining = 0, ...extra 
     exhaustedTrials: Boolean(exhaustedTrials),
     trialsRemaining: Math.max(0, Number(trialsRemaining) || 0),
     deleteProfile: Boolean(exhaustedTrials),
-    noCardsLeft: listOpenCards().length === 0 && !hasBookedOpenCardsOutside() && listCoolingCards().length === 0,
+    noCardsLeft: listOpenCards().length === 0 && !hasBookedOpenCardsOutside(),
     note,
     ...extra,
   };
@@ -3922,13 +3922,12 @@ function notPaid(note, { exhaustedTrials = false, trialsRemaining = 0, ...extra 
 /**
  * Atomically books the next unbooked open card from the Payment cards sheet.
  * Workers operate independently: if an unbooked card exists, returns immediately (0ms).
- * If only cooling working cards remain and the soonest one is ready within <= 6 minutes (e.g. 5m working-card gap),
- * waits cleanly for its cooldown (or any newly pasted card) while keeping Stop responsive.
+ * Never waits for 20-minute (or 5-minute) cooling cards — only waits briefly if an already-running
+ * sibling browser currently holds an open card booked in-flight.
  */
 async function acquireNextCard({ workerId = 'W1', triedRows, shouldStop, log }) {
   let loggedBookedWait = false;
-  let loggedCooldownCard = '';
-  const bookedWaitDeadline = Date.now() + 10_000;
+  const bookedWaitDeadline = Date.now() + 18_000;
   while (true) {
     checkStop(shouldStop);
     const claimed = claimNextOpenCard({ workerId, excludeRows: triedRows });
@@ -3940,22 +3939,6 @@ async function acquireNextCard({ workerId = 'W1', triedRows, shouldStop, log }) 
         loggedBookedWait = true;
       }
       await sleepWithStop(800, shouldStop);
-      continue;
-    }
-
-    const cooling = listCoolingCards({ excludeRows: triedRows });
-    if (cooling.length > 0 && cooling[0].cooldownMsRemaining <= MAX_IN_BROWSER_CARD_COOLDOWN_WAIT_MS) {
-      const nextCooling = cooling[0];
-      const last4 = nextCooling.cardNumber.slice(-4);
-      const waitKey = `${nextCooling.rowIndex}:${nextCooling.cooldownReason}`;
-      if (loggedCooldownCard !== waitKey) {
-        const gapLabel = nextCooling.cooldownReason === '5m-after-work' ? '5-min working-card gap' : '20-min retry gap';
-        log?.(
-          `Waiting ${formatCooldownDuration(nextCooling.cooldownMsRemaining)} for card ending ${last4} (${gapLabel})…`
-        );
-        loggedCooldownCard = waitKey;
-      }
-      await sleepWithStop(Math.min(1000, nextCooling.cooldownMsRemaining + 80), shouldStop);
       continue;
     }
 
@@ -5698,18 +5681,14 @@ export async function completeApprovedCheckout(
       });
     }
 
-    if (
-      !listOpenCards().length &&
-      !hasBookedOpenCardsOutside(triedRows) &&
-      !listCoolingCards({ excludeRows: triedRows }).some((c) => c.cooldownMsRemaining <= MAX_IN_BROWSER_CARD_COOLDOWN_WAIT_MS)
-    ) {
+    if (!listOpenCards().length && !hasBookedOpenCardsOutside(triedRows)) {
       const coolingLeft = listCoolingCards({ excludeRows: triedRows }).length;
       log(
         coolingLeft > 0
-          ? `Only long-cooldown working card(s) remain (${coolingLeft} cooling down; ${planLimit} plan-page trial(s) left). Saving profile to retry once cooldown finishes.`
+          ? `No ready cards available (${coolingLeft} card(s) still in cooldown; ${planLimit} plan-page trial(s) left). Closing browser without waiting for cooldown.`
           : `Payment cards sheet has no available card (${planLimit} plan-page trial(s) still left). Keeping profile saved for retry.`
       );
-      return notPaid(`Payment cards sheet has no immediately ready card (${planLimit} trial(s) left). Profile kept for retry.`, {
+      return notPaid(`Payment cards sheet has no ready card (${planLimit} trial(s) left). Profile kept for retry.`, {
         exhaustedTrials: false,
         trialsRemaining: planLimit,
       });
